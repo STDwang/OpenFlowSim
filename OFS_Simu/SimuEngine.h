@@ -17,6 +17,8 @@
 #include <atomic>
 #include <memory>
 #include <thread>
+#include <unordered_map>
+#include <vector>
 
 namespace ofs
 {
@@ -109,8 +111,15 @@ private:
     // 外部控制命令队列与本帧消费缓冲
     CommandQueue<SimuCommand> mCommandQueue;
     std::vector<SimuCommand> mlFrameCommands;
-    // 跨线程只读快照双缓冲
-    DoubleBuffer<SimuSnapshot> mSnapshotBuffer;
+    // 按 (roadId, laneId) 分组并按纵向 s 排序的车道车辆序列（O(1) 不限距离找前车）
+    std::unordered_map<std::int64_t, std::vector<std::size_t>> mhLaneVehicleOrder;
+    // Jacobi 步进临时缓冲（读旧写新，消除计算顺序依赖）
+    std::vector<float> mlNextPosX;
+    std::vector<float> mlNextSpeed;
+    std::vector<float> mlNextAccel;
+    std::vector<std::uint8_t> mlNextFlags;
+    // 跨线程只读快照无锁三缓冲
+    TripleBuffer<SimuSnapshot> mSnapshotBuffer;
 };
 
 } // namespace ofs

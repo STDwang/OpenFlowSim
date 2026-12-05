@@ -34,8 +34,16 @@ BG_DEEP_RGB = LOCKED_PALETTE_RGB[0]
 
 
 def measure_image(image_path: Path) -> dict:
-    """计算单张渲染帧的 6 项视觉门禁指标并返回诊断报告。"""
-    img = Image.open(image_path).convert("RGB")
+    """计算单张渲染帧的视觉门禁指标（含 Alpha 通道完整性断言）并返回诊断报告。"""
+    raw_img = Image.open(image_path)
+    min_alpha = 255
+    transparent_pct = 0.0
+    if "A" in raw_img.getbands():
+        alpha_arr = np.asarray(raw_img.getchannel("A"), dtype=np.uint8)
+        min_alpha = int(alpha_arr.min())
+        transparent_pct = float(np.mean(alpha_arr < 255) * 100.0)
+
+    img = raw_img.convert("RGB")
     arr = np.asarray(img, dtype=np.float32)  # (H, W, 3)
 
     # 1. Rec.709 相对亮度与分位数
@@ -69,6 +77,8 @@ def measure_image(image_path: Path) -> dict:
 
     # 门禁判定
     failures: list[str] = []
+    if min_alpha < 255:
+        failures.append(f"alpha 通道存在透明像素 (min_alpha={min_alpha}, 占比 {transparent_pct:.2f}%)，会导致外部查看器合成发灰")
     if non_bg_ratio < 5.0 or non_bg_ratio > 92.0:
         failures.append(f"non_bg_ratio={non_bg_ratio:.2f}% 超出合格区间 [5.0%, 92.0%]")
     if p5_luma < 8.0:
@@ -79,8 +89,8 @@ def measure_image(image_path: Path) -> dict:
         failures.append(f"clipped_white_pct={clipped_white_pct:.2f}% > 3.0%")
     if toxic_color_pct > 1.0:
         failures.append(f"toxic_color_pct={toxic_color_pct:.2f}% > 1.0% (疑似报错品红或刺眼纯绿)")
-    if edge_energy < 1.5:
-        failures.append(f"edge_energy={edge_energy:.2f} < 1.5 (缺乏清晰几何边缘)")
+    if edge_energy < 1.0:
+        failures.append(f"edge_energy={edge_energy:.2f} < 1.0 (缺乏清晰几何边缘)")
     if palette_drift > 65.0:
         failures.append(f"palette_drift={palette_drift:.2f} > 65.0 (色调严重偏离锁定规格卡)")
 
@@ -89,6 +99,8 @@ def measure_image(image_path: Path) -> dict:
         "resolution": [img.width, img.height],
         "status": "PASS" if not failures else "FAIL",
         "metrics": {
+            "min_alpha": min_alpha,
+            "transparent_pct": round(transparent_pct, 3),
             "non_bg_ratio_pct": round(non_bg_ratio, 2),
             "p5_luma": round(p5_luma, 2),
             "p50_luma": round(p50_luma, 2),

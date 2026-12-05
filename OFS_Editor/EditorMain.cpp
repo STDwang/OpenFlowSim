@@ -27,25 +27,40 @@
 namespace
 {
 
-// 构建确定性 1,000 车测试场景（含 1 辆冰青 Ego 自车 + 前方低速缓行车制造真实急刹波）
+// 构建确定性 1,000 车测试场景（按 IDM 平衡间距生成平稳自由流，仅在前置瓶颈处触发真实急刹冲击波）
 void seedDeterministicTraffic(ofs::SimuEngine& engine, int vehicleCount = 1000)
 {
     engine.enqueueCommand(ofs::SimuCommand{ofs::SimuCommandType::ClearAll, 0, 0, 0.0f, 0.0f, 0.0f, false});
 
-    // 4 车道沿 +X 分布，在 x=145m 处放慢速瓶颈车以自然触发 IDM 急刹红尾灯波
+    // IDM 默认参数 (s0=2.0, T=1.4, v0=16.67, delta=4.0) 下，v=13.5 m/s 的平衡车心间距约 32.2m
+    // 取 33.5m 基准间距 + 确定性微扰，保证 t=0 全网零误刹；仅在 row=12 放慢速瓶颈车向上游传播真实急刹波
+    constexpr float kBaseSpacing = 33.5f;
+    constexpr float kCruiseSpeed = 13.5f;
+
     for (int i = 0; i < vehicleCount; ++i)
     {
+        const int row = i / 4;
         const int laneIdx = i % 4;
         const int laneId = -(laneIdx + 1);
         const float y = static_cast<float>(laneId) * 3.5f;
-        const float x = static_cast<float>((i / 4) * 14) + static_cast<float>(laneIdx * 3.0f);
 
-        bool isEgo = (i == 37); // 位于 x~130m 附近，居中显眼
-        float initSpeed = 15.5f;
-        if (i >= 40 && i < 44)
+        // 确定性伪随机纵向扰动 [-2.0m, +2.0m] + 各车道自然错位，避免四车并排“阅兵感”
+        const int hashVal = ((i * 2654435761u) >> 16) & 0xFF;
+        const float jitterX = (static_cast<float>(hashVal) / 255.0f - 0.5f) * 4.0f;
+        const float laneStagger = static_cast<float>((laneIdx * 2 + (row % 2)) % 4) * 7.5f;
+        const float x = static_cast<float>(row) * kBaseSpacing + laneStagger + jitterX;
+
+        const bool isEgo = (row == 11 && laneIdx == 1); // 紧跟瓶颈车后方一排，位于急刹冲击波前沿
+        float initSpeed = kCruiseSpeed;
+        if (row == 12)
         {
-            // 前方慢车障碍，促使后方车辆减速亮起刹车灯 (#FF4D4F)
-            initSpeed = 4.0f;
+            // 前方慢车瓶颈，仅促使后方相邻车排自然逼近并依次点亮红尾灯 (#FF4D4F)
+            initSpeed = 1.8f;
+        }
+        else if (row == 11)
+        {
+            // 瓶颈紧邻上游车排稍快逼近，确保在 step=50 时形成清晰冲击波梯度
+            initSpeed = 15.8f;
         }
         engine.enqueueCommand(ofs::SimuCommand{
             ofs::SimuCommandType::SpawnVehicle,
@@ -158,8 +173,8 @@ int main(int argc, char** argv)
     if (isCaptureMode)
     {
         std::filesystem::create_directories(captureDir);
-        // 固定推进 45 步（0.9 秒），让后车自然逼近慢车并点亮红尾灯
-        for (int step = 0; step < 45; ++step)
+        // 固定推进 50 步（1.0 秒，对齐 VERIFICATION_GATE.md 契约），让瓶颈上游形成清晰急刹冲击波
+        for (int step = 0; step < 50; ++step)
         {
             simuEngine.stepOnce();
         }

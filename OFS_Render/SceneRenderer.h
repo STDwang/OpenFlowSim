@@ -67,18 +67,23 @@ private:
     bool initShaders(std::string& outError);
     void initGridAndRoadMeshes();
     void initVehicleMesh();
+    void initShadowMesh();
     void recreateFramebuffer(int width, int height);
 
-    // 离屏 FBO 与附件
+    // 4x MSAA 离屏渲染 FBO 与单采样 Resolve FBO (用于 ImGui 展示与抓帧)
+    GLuint mMsaaFbo = 0;
+    GLuint mMsaaColorRbo = 0;
+    GLuint mMsaaDepthRbo = 0;
     GLuint mFbo = 0;
     GLuint mColorTex = 0;
-    GLuint mDepthRbo = 0;
+    int mMsaaSamples = 4;
     int mWidth = 1280;
     int mHeight = 720;
 
-    // 三个核心着色器程序
+    // 四个核心着色器程序
     GlShaderProgram mGridShader;
     GlShaderProgram mRoadShader;
+    GlShaderProgram mShadowShader;
     GlShaderProgram mVehicleShader;
 
     // 地面网格与路面 VAO/VBO
@@ -86,6 +91,10 @@ private:
     GLuint mGridVbo = 0;
     GLuint mRoadVao = 0;
     GLuint mRoadVbo = 0;
+
+    // 接触阴影解析 Quad VAO/VBO (复用 mInstanceVbo)
+    GLuint mShadowVao = 0;
+    GLuint mShadowVbo = 0;
 
     // 立体车辆基础几何与实例缓冲 (Instanced Rendering)
     GLuint mVehicleVao = 0;

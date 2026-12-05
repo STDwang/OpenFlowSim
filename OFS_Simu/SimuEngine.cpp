@@ -94,59 +94,92 @@ void SimuEngine::stepOnce()
     // 1. 帧边界原子消费外部命令
     processPendingCommands();
 
-    // 2. 重建空间哈希索引
+    // 2. 重建 2D 空间哈希索引（供横向换道/碰撞/拾取使用）与按车道纵向排序序列（供不限距跟驰使用）
     const std::size_t count = mVehicles.getCount();
     mSpatialGrid.rebuild(mVehicles.posX, mVehicles.posY);
 
-    // 3. 按 SoA 连续内存推进每辆车的感知与运动学积分
-    std::vector<std::size_t> neighbors;
-    neighbors.reserve(32);
+    for (auto& kv : mhLaneVehicleOrder)
+    {
+        kv.second.clear();
+    }
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const auto roadPart = static_cast<std::uint64_t>(static_cast<std::uint32_t>(mVehicles.roadIds[i]));
+        const auto lanePart = static_cast<std::uint64_t>(static_cast<std::uint32_t>(mVehicles.laneIds[i]));
+        const auto key = static_cast<std::int64_t>((roadPart << 32) | lanePart);
+        mhLaneVehicleOrder[key].push_back(i);
+    }
+    for (auto& kv : mhLaneVehicleOrder)
+    {
+        auto& order = kv.second;
+        if (order.size() > 1)
+        {
+            std::sort(order.begin(), order.end(), [this](std::size_t a, std::size_t b)
+            {
+                if (mVehicles.laneS[a] != mVehicles.laneS[b])
+                {
+                    return mVehicles.laneS[a] < mVehicles.laneS[b];
+                }
+                return mVehicles.vehiIds[a] < mVehicles.vehiIds[b];
+            });
+        }
+    }
+
+    // 3. Jacobi 双状态步进：统一读取上一帧状态计算，写入临时缓冲后再整体提交，消除计算顺序依赖
+    mlNextPosX.resize(count);
+    mlNextSpeed.resize(count);
+    mlNextAccel.resize(count);
+    mlNextFlags.resize(count);
     const float dt = static_cast<float>(mStepDt);
+
+    for (const auto& kv : mhLaneVehicleOrder)
+    {
+        const auto& order = kv.second;
+        const std::size_t laneCount = order.size();
+        for (std::size_t k = 0; k < laneCount; ++k)
+        {
+            const std::size_t i = order[k];
+            DriverPerception perception{};
+            perception.egoSpeed = mVehicles.speed[i];
+            perception.desiredSpeed = 16.67f; // 默认 60 km/h
+
+            // O(1) 不限距离获取同车道直接前车（彻底修复空间哈希截断导致的追尾穿模）
+            if (k + 1 < laneCount)
+            {
+                const std::size_t leadIdx = order[k + 1];
+                const float dx = mVehicles.laneS[leadIdx] - mVehicles.laneS[i];
+                const float netGap = dx - 0.5f * (mVehicles.length[i] + mVehicles.length[leadIdx]);
+                perception.leadGap = std::max(0.1f, netGap);
+                perception.leadSpeed = mVehicles.speed[leadIdx];
+            }
+
+            const DriverAction action = mpDriverModel->computeAction(perception);
+            const float nextSpeed = std::max(0.0f, mVehicles.speed[i] + action.targetAccel * dt);
+            mlNextAccel[i] = action.targetAccel;
+            mlNextSpeed[i] = nextSpeed;
+            mlNextPosX[i] = mVehicles.posX[i] + 0.5f * (mVehicles.speed[i] + nextSpeed) * dt;
+
+            // 减速度超过阈值时点亮刹车灯标志位 (bit0)
+            std::uint8_t flags = mVehicles.signalFlags[i];
+            if (action.targetAccel < -0.8f)
+            {
+                flags |= 0x01;
+            }
+            else
+            {
+                flags &= static_cast<std::uint8_t>(~0x01);
+            }
+            mlNextFlags[i] = flags;
+        }
+    }
 
     for (std::size_t i = 0; i < count; ++i)
     {
-        DriverPerception perception{};
-        perception.egoSpeed = mVehicles.speed[i];
-        perception.desiredSpeed = 16.67f; // 默认 60 km/h
-
-        // 基于空间哈希检索同车道最近前车
-        mSpatialGrid.queryNeighbors(mVehicles.posX[i], mVehicles.posY[i], neighbors);
-        for (std::size_t j : neighbors)
-        {
-            if (j == i || mVehicles.laneIds[j] != mVehicles.laneIds[i])
-            {
-                continue;
-            }
-            const float dx = mVehicles.posX[j] - mVehicles.posX[i];
-            if (dx > 0.0f)
-            {
-                const float netGap = dx - 0.5f * (mVehicles.length[i] + mVehicles.length[j]);
-                if (netGap < perception.leadGap)
-                {
-                    perception.leadGap = std::max(0.1f, netGap);
-                    perception.leadSpeed = mVehicles.speed[j];
-                }
-            }
-        }
-
-        const DriverAction action = mpDriverModel->computeAction(perception);
-        mVehicles.accel[i] = action.targetAccel;
-
-        // 半隐式欧拉积分更新速度与位移
-        const float nextSpeed = std::max(0.0f, mVehicles.speed[i] + action.targetAccel * dt);
-        mVehicles.posX[i] += 0.5f * (mVehicles.speed[i] + nextSpeed) * dt;
-        mVehicles.laneS[i] = mVehicles.posX[i];
-        mVehicles.speed[i] = nextSpeed;
-
-        // 减速度超过阈值时点亮刹车灯标志位 (bit0)
-        if (action.targetAccel < -0.8f)
-        {
-            mVehicles.signalFlags[i] |= 0x01;
-        }
-        else
-        {
-            mVehicles.signalFlags[i] &= static_cast<std::uint8_t>(~0x01);
-        }
+        mVehicles.accel[i] = mlNextAccel[i];
+        mVehicles.speed[i] = mlNextSpeed[i];
+        mVehicles.posX[i] = mlNextPosX[i];
+        mVehicles.laneS[i] = mlNextPosX[i];
+        mVehicles.signalFlags[i] = mlNextFlags[i];
     }
 
     ++mStepIndex;
@@ -154,13 +187,6 @@ void SimuEngine::stepOnce()
 
     const double costMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
     publishSnapshot(costMs);
-
-    // 4. 若挂载了外部智驾桥接器，执行同步步进
-    if (mpSimBridge != nullptr)
-    {
-        EgoVehicleState egoState{};
-        mpSimBridge->syncStep(mSnapshotBuffer.getReadBuffer(), egoState);
-    }
 }
 
 void SimuEngine::processPendingCommands()
@@ -204,6 +230,14 @@ void SimuEngine::publishSnapshot(double lastStepCostMs)
     dst.runInfo.lastStepCostMs = lastStepCostMs;
     dst.runInfo.threadCount = 1;
     dst.vehicles = mVehicles;
+
+    // 若挂载了外部智驾桥接器，在发布前于写者线程独占态完成同步，严格维护三缓冲单写单读契约
+    if (mpSimBridge != nullptr)
+    {
+        EgoVehicleState egoState{};
+        mpSimBridge->syncStep(dst, egoState);
+    }
+
     mSnapshotBuffer.publish();
 }
 

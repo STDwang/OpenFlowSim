@@ -41,6 +41,60 @@ int main()
         std::cout << "[PASS] IDM 跟驰安全间距测试通过\n";
     }
 
+    // 1b. P0-1 回归测试：60 km/h 追 45 m 外跨网格静止前车（原 20m 空间哈希 cell 0 看不到 cell 2，会延迟感知致穿模）
+    {
+        SimuEngine engine(0.02);
+        // 静止前车停在 x=45.0 (cell 2)，后车在 x=0.0 (cell 0) 以 16.67 m/s (60 km/h) 驶近
+        engine.enqueueCommand(SimuCommand{SimuCommandType::SpawnVehicle, 1, -1, 45.0f, -3.5f, 0.0f});
+        engine.enqueueCommand(SimuCommand{SimuCommandType::SpawnVehicle, 1, -1, 0.0f, -3.5f, 16.67f});
+
+        float minNetGap = 1e6f;
+        for (int step = 0; step < 300; ++step)
+        {
+            engine.stepOnce();
+            const SimuSnapshot& snap = engine.getLatestSnapshot();
+            const float centerDx = snap.vehicles.posX[0] - snap.vehicles.posX[1];
+            const float netGap = centerDx - 4.5f;
+            if (netGap < minNetGap)
+            {
+                minNetGap = netGap;
+            }
+            OFS_CHECK(netGap > 1.5f, "60 km/h 追跨网格静止前车发生穿模或过近");
+        }
+        std::cout << "[PASS] 跨网格远距静止前车防穿模回归测试通过 (minNetGap=" << minNetGap << " m)\n";
+    }
+
+    // 1c. P0-2 回归测试：无锁三缓冲在读者长期持有旧引用时，写者连续发布 50 帧不得篡改读者槽位
+    {
+        TripleBuffer<SimuSnapshot> tb;
+        {
+            SimuSnapshot& w = tb.getWriteBuffer();
+            w.runInfo.stepIndex = 1;
+            w.vehicles.posX = {10.0f, 20.0f};
+            tb.publish();
+        }
+        const SimuSnapshot& heldRef = tb.getReadBuffer();
+        OFS_CHECK(heldRef.runInfo.stepIndex == 1 && heldRef.vehicles.posX.size() == 2, "三缓冲首帧读取异常");
+
+        // 写者连续高频覆盖发布 50 帧并改变 vector 容量
+        for (std::uint64_t step = 2; step <= 51; ++step)
+        {
+            SimuSnapshot& w = tb.getWriteBuffer();
+            w.runInfo.stepIndex = step;
+            w.vehicles.posX.assign(static_cast<std::size_t>(step), static_cast<float>(step));
+            tb.publish();
+        }
+
+        // 读者此前持有的引用必须毫发无损
+        OFS_CHECK(heldRef.runInfo.stepIndex == 1 && heldRef.vehicles.posX.size() == 2 && heldRef.vehicles.posX[0] == 10.0f,
+                  "三缓冲写者篡改了读者正在引用的槽位");
+
+        // 读者下一帧刷新应立刻拿到最新的第 51 帧
+        const SimuSnapshot& latestRef = tb.getReadBuffer();
+        OFS_CHECK(latestRef.runInfo.stepIndex == 51 && latestRef.vehicles.posX.size() == 51, "三缓冲未拿到最新发布的帧");
+        std::cout << "[PASS] 无锁三缓冲抗写者套圈并发安全测试通过\n";
+    }
+
     // 2. 验证确定性回放：相同初始命令流运行 100 步，结果必须逐 bit 一致
     {
         SimuEngine engineA(0.02);

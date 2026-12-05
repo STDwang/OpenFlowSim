@@ -61,7 +61,7 @@ void main()
     float g = max(fineGrid, majorGrid);
 
     float dist = length(vWorldPos.xy - uCameraPos.xy);
-    float fade = exp(-dist * 0.0042);
+    float fade = exp(-dist * 0.0026);
 
     vec3 color = mix(bgDeep, gridCol, g * fade);
     FragColor = vec4(color, 1.0);
@@ -120,16 +120,73 @@ void main()
     float markAlpha = max(edgeSolid * 0.82, dashLine * dashPattern * 0.56);
     vec3 color = mix(surface, markCol, markAlpha);
 
-    // 远景雾效自然融入深空炭灰
+    // 远景雾效自然融入深空炭灰（与网格、车辆统一雾系数 0.0026）
     float dist = length(vWorldPos.xy - uCameraPos.xy);
-    float fog = clamp(1.0 - exp(-dist * 0.0028), 0.0, 1.0);
+    float fog = clamp(1.0 - exp(-dist * 0.0026), 0.0, 1.0);
     color = mix(color, bgDeep, fog);
 
     FragColor = vec4(color, 1.0);
 }
 )GLSL";
 
-// ── 3. GPU Instanced 立体车模 + 接触阴影 + Ego 冰青高亮 + 刹车尾灯着色器 ──
+// ── 2.5 解析柔和接触阴影着色器 (GPU Instanced Quad, 不写深度) ──
+const char* kShadowVertexSrc = R"GLSL(
+#version 450 core
+layout(location = 0) in vec2 aLocalQuad; // [-1, 1] x [-1, 1]
+
+layout(location = 3) in vec4 iPosHeading; // xyz = worldPos, w = headingRad
+layout(location = 4) in vec4 iSizeFlags;  // xyz = length/width/height, w = flags
+
+uniform mat4 uViewProj;
+
+out vec2 vLocalUV;
+out vec3 vWorldPos;
+
+void main()
+{
+    // 阴影略宽于车身轮廓以形成柔和外晕
+    vec2 halfExt = vec2(iSizeFlags.x * 0.60, iSizeFlags.y * 0.64);
+    vec2 scaled = aLocalQuad * halfExt;
+
+    float c = cos(iPosHeading.w);
+    float s = sin(iPosHeading.w);
+    mat2 rot = mat2(c, s, -s, c);
+
+    vec2 worldXY = rot * scaled + iPosHeading.xy;
+    vec3 worldPos = vec3(worldXY, iPosHeading.z + 0.015);
+    vLocalUV = aLocalQuad;
+    vWorldPos = worldPos;
+    gl_Position = uViewProj * vec4(worldPos, 1.0);
+}
+)GLSL";
+
+const char* kShadowFragmentSrc = R"GLSL(
+#version 450 core
+in vec2 vLocalUV;
+in vec3 vWorldPos;
+uniform vec3 uCameraPos;
+out vec4 FragColor;
+
+void main()
+{
+    // 圆角矩形/椭圆柔和接触阴影衰减，彻底消除硬边方盒底座感
+    vec2 q = abs(vLocalUV) - vec2(0.42, 0.36);
+    float sd = length(max(q, vec2(0.0))) / 0.58;
+    float alpha = 0.78 * (1.0 - smoothstep(0.05, 1.0, sd));
+
+    float dist = length(vWorldPos.xy - uCameraPos.xy);
+    float fog = clamp(1.0 - exp(-dist * 0.0026), 0.0, 1.0);
+    alpha *= (1.0 - fog);
+
+    if (alpha < 0.01)
+    {
+        discard;
+    }
+    FragColor = vec4(0.015, 0.022, 0.032, alpha);
+}
+)GLSL";
+
+// ── 3. GPU Instanced 立体车模 + Ego 冰青高亮 + 刹车尾灯着色器 ──
 const char* kVehicleVertexSrc = R"GLSL(
 #version 450 core
 layout(location = 0) in vec3 aLocalPos;
@@ -189,29 +246,24 @@ void main()
     bool isBraking = (flags & 1) != 0;
     bool isEgo = (flags & 8) != 0;
 
-    // Part 0: 车辆底部接触阴影 (Contact Shadow)
-    if (vPartId < 0.5)
-    {
-        FragColor = vec4(0.02, 0.03, 0.05, 0.72);
-        return;
-    }
-
     vec3 N = normalize(vNormal);
     vec3 V = normalize(uCameraPos - vWorldPos);
     vec3 L = normalize(vec3(0.45, 0.35, 0.82));
     vec3 H = normalize(L + V);
 
     float ndotl = max(dot(N, L), 0.0);
-    float spec = pow(max(dot(N, H), 0.0), 28.0);
+    float spec = pow(max(dot(N, H), 0.0), 32.0);
     float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
 
     vec3 color = npcBase;
     if (vPartId < 1.5)
     {
-        // Part 1: 车身金属主体
-        vec3 baseCol = isEgo ? egoBase : npcBase;
-        vec3 hemiAmbient = mix(vec3(0.14, 0.17, 0.22), vec3(0.32, 0.38, 0.46), N.z * 0.5 + 0.5);
-        color = baseCol * (hemiAmbient + ndotl * 0.78) + vec3(0.28) * spec;
+        // Part 1: 车身金属主体（NPC 适度压暗 15%，保持清晰金属立体边缘同时确保 Ego 冰青为视觉焦点）
+        vec3 baseCol = isEgo ? egoBase : (npcBase * 0.85);
+        vec3 hemiAmbient = mix(vec3(0.14, 0.17, 0.22), vec3(0.28, 0.33, 0.40), N.z * 0.5 + 0.5);
+        float diffWeight = isEgo ? 0.72 : 0.68;
+        float specWeight = isEgo ? 0.28 : 0.20;
+        color = baseCol * (hemiAmbient + ndotl * diffWeight) + vec3(specWeight) * spec;
         if (isEgo)
         {
             // Ego 自车增加冰青菲涅尔轮廓高亮
@@ -221,22 +273,22 @@ void main()
     else if (vPartId < 2.5)
     {
         // Part 2: 座舱深色玻璃
-        vec3 glassCol = isEgo ? vec3(0.06, 0.22, 0.32) : vec3(0.11, 0.15, 0.21);
-        color = glassCol * (0.5 + 0.5 * ndotl) + vec3(0.42) * spec + vec3(0.12, 0.18, 0.25) * fresnel;
+        vec3 glassCol = isEgo ? vec3(0.06, 0.22, 0.32) : vec3(0.10, 0.13, 0.19);
+        color = glassCol * (0.5 + 0.5 * ndotl) + vec3(0.32) * spec + vec3(0.12, 0.18, 0.25) * fresnel;
     }
     else if (vPartId < 3.5)
     {
         // Part 3: 尾灯自发光条 (急刹时高亮红橙 #FF4D4F)
-        color = isBraking ? (brakeCol * 1.35) : vec3(0.38, 0.10, 0.11);
+        color = isBraking ? (brakeCol * 1.35) : vec3(0.32, 0.09, 0.10);
     }
     else
     {
         // Part 4: 前大灯条
-        color = isEgo ? vec3(0.75, 0.96, 1.0) : vec3(0.82, 0.88, 0.96);
+        color = isEgo ? vec3(0.75, 0.96, 1.0) : vec3(0.78, 0.84, 0.92);
     }
 
     float dist = length(vWorldPos.xy - uCameraPos.xy);
-    float fog = clamp(1.0 - exp(-dist * 0.0024), 0.0, 1.0);
+    float fog = clamp(1.0 - exp(-dist * 0.0026), 0.0, 1.0);
     color = mix(color, bgDeep, fog);
 
     FragColor = vec4(color, 1.0);
@@ -293,12 +345,17 @@ SceneRenderer::~SceneRenderer()
 
 bool SceneRenderer::init(int width, int height, std::string& outError)
 {
+    GLint maxSamples = 1;
+    glGetIntegerv(GL_MAX_SAMPLES, &maxSamples);
+    mMsaaSamples = std::clamp(static_cast<int>(maxSamples), 1, 4);
+
     if (!initShaders(outError))
     {
         return false;
     }
     initGridAndRoadMeshes();
     initVehicleMesh();
+    initShadowMesh();
     recreateFramebuffer(width, height);
     mlInstanceUpload.reserve(2048);
     return true;
@@ -308,23 +365,30 @@ void SceneRenderer::shutdown()
 {
     mGridShader.destroy();
     mRoadShader.destroy();
+    mShadowShader.destroy();
     mVehicleShader.destroy();
 
     if (mGridVbo) glDeleteBuffers(1, &mGridVbo);
     if (mGridVao) glDeleteVertexArrays(1, &mGridVao);
     if (mRoadVbo) glDeleteBuffers(1, &mRoadVbo);
     if (mRoadVao) glDeleteVertexArrays(1, &mRoadVao);
+    if (mShadowVbo) glDeleteBuffers(1, &mShadowVbo);
+    if (mShadowVao) glDeleteVertexArrays(1, &mShadowVao);
     if (mInstanceVbo) glDeleteBuffers(1, &mInstanceVbo);
     if (mVehicleEbo) glDeleteBuffers(1, &mVehicleEbo);
     if (mVehicleVbo) glDeleteBuffers(1, &mVehicleVbo);
     if (mVehicleVao) glDeleteVertexArrays(1, &mVehicleVao);
-    if (mDepthRbo) glDeleteRenderbuffers(1, &mDepthRbo);
+    if (mMsaaDepthRbo) glDeleteRenderbuffers(1, &mMsaaDepthRbo);
+    if (mMsaaColorRbo) glDeleteRenderbuffers(1, &mMsaaColorRbo);
+    if (mMsaaFbo) glDeleteFramebuffers(1, &mMsaaFbo);
     if (mColorTex) glDeleteTextures(1, &mColorTex);
     if (mFbo) glDeleteFramebuffers(1, &mFbo);
 
     mGridVbo = mGridVao = mRoadVbo = mRoadVao = 0;
+    mShadowVbo = mShadowVao = 0;
     mInstanceVbo = mVehicleEbo = mVehicleVbo = mVehicleVao = 0;
-    mDepthRbo = mColorTex = mFbo = 0;
+    mMsaaDepthRbo = mMsaaColorRbo = mMsaaFbo = 0;
+    mColorTex = mFbo = 0;
 }
 
 bool SceneRenderer::initShaders(std::string& outError)
@@ -337,6 +401,11 @@ bool SceneRenderer::initShaders(std::string& outError)
     if (!mRoadShader.compileFromSource(kRoadVertexSrc, kRoadFragmentSrc, outError))
     {
         outError = "RoadShader: " + outError;
+        return false;
+    }
+    if (!mShadowShader.compileFromSource(kShadowVertexSrc, kShadowFragmentSrc, outError))
+    {
+        outError = "ShadowShader: " + outError;
         return false;
     }
     if (!mVehicleShader.compileFromSource(kVehicleVertexSrc, kVehicleFragmentSrc, outError))
@@ -366,13 +435,13 @@ void SceneRenderer::initGridAndRoadMeshes()
     glVertexArrayAttribFormat(mGridVao, 0, 3, GL_FLOAT, GL_FALSE, 0);
     glVertexArrayAttribBinding(mGridVao, 0, 0);
 
-    // 4 车道直道主干段 (x in [-200, 4200], y in [-15.75, -1.75])
+    // 4 车道直道主干段 (x in [-200, 9200], y in [-15.75, -1.75]，覆盖平衡间距 1,000 车全段)
     const float roadVerts[] = {
         -200.0f, -15.75f, 0.0f,
-        4200.0f, -15.75f, 0.0f,
-        4200.0f,  -1.75f, 0.0f,
+        9200.0f, -15.75f, 0.0f,
+        9200.0f,  -1.75f, 0.0f,
         -200.0f, -15.75f, 0.0f,
-        4200.0f,  -1.75f, 0.0f,
+        9200.0f,  -1.75f, 0.0f,
         -200.0f,  -1.75f, 0.0f
     };
     glCreateVertexArrays(1, &mRoadVao);
@@ -389,8 +458,6 @@ void SceneRenderer::initVehicleMesh()
     std::vector<MeshVertex> verts;
     std::vector<std::uint32_t> indices;
 
-    // Part 0: 底部接触阴影片 (稍微宽出车身 8%，贴地 z=0.015)
-    appendBox(verts, indices, -0.54f, 0.54f, -0.55f, 0.55f, 0.01f, 0.02f, 0.0f);
     // Part 1: 下层金属底盘主体
     appendBox(verts, indices, -0.50f, 0.50f, -0.48f, 0.48f, 0.14f, 0.58f, 1.0f);
     // Part 2: 上层收窄座舱玻璃
@@ -446,15 +513,63 @@ void SceneRenderer::initVehicleMesh()
     glVertexArrayAttribBinding(mVehicleVao, 4, 1);
 }
 
+void SceneRenderer::initShadowMesh()
+{
+    // 单位 Quad [-1, 1] x [-1, 1]，与车辆共享 mInstanceVbo
+    const float quadVerts[] = {
+        -1.0f, -1.0f,
+         1.0f, -1.0f,
+         1.0f,  1.0f,
+        -1.0f, -1.0f,
+         1.0f,  1.0f,
+        -1.0f,  1.0f
+    };
+
+    glCreateVertexArrays(1, &mShadowVao);
+    glCreateBuffers(1, &mShadowVbo);
+    glNamedBufferStorage(mShadowVbo, sizeof(quadVerts), quadVerts, 0);
+
+    glVertexArrayVertexBuffer(mShadowVao, 0, mShadowVbo, 0, 2 * sizeof(float));
+    glVertexArrayVertexBuffer(mShadowVao, 1, mInstanceVbo, 0, sizeof(VehicleInstanceGpu));
+    glVertexArrayBindingDivisor(mShadowVao, 1, 1);
+
+    glEnableVertexArrayAttrib(mShadowVao, 0);
+    glVertexArrayAttribFormat(mShadowVao, 0, 2, GL_FLOAT, GL_FALSE, 0);
+    glVertexArrayAttribBinding(mShadowVao, 0, 0);
+
+    glEnableVertexArrayAttrib(mShadowVao, 3);
+    glVertexArrayAttribFormat(mShadowVao, 3, 4, GL_FLOAT, GL_FALSE, offsetof(VehicleInstanceGpu, posX));
+    glVertexArrayAttribBinding(mShadowVao, 3, 1);
+
+    glEnableVertexArrayAttrib(mShadowVao, 4);
+    glVertexArrayAttribFormat(mShadowVao, 4, 4, GL_FLOAT, GL_FALSE, offsetof(VehicleInstanceGpu, length));
+    glVertexArrayAttribBinding(mShadowVao, 4, 1);
+}
+
 void SceneRenderer::recreateFramebuffer(int width, int height)
 {
     mWidth = std::max(width, 64);
     mHeight = std::max(height, 64);
 
-    if (mDepthRbo) glDeleteRenderbuffers(1, &mDepthRbo);
+    if (mMsaaDepthRbo) glDeleteRenderbuffers(1, &mMsaaDepthRbo);
+    if (mMsaaColorRbo) glDeleteRenderbuffers(1, &mMsaaColorRbo);
+    if (mMsaaFbo) glDeleteFramebuffers(1, &mMsaaFbo);
     if (mColorTex) glDeleteTextures(1, &mColorTex);
     if (mFbo) glDeleteFramebuffers(1, &mFbo);
 
+    // 1. 多重采样离屏渲染 FBO (4x MSAA)
+    glCreateFramebuffers(1, &mMsaaFbo);
+
+    glCreateRenderbuffers(1, &mMsaaColorRbo);
+    glNamedRenderbufferStorageMultisample(mMsaaColorRbo, mMsaaSamples, GL_RGBA8, mWidth, mHeight);
+
+    glCreateRenderbuffers(1, &mMsaaDepthRbo);
+    glNamedRenderbufferStorageMultisample(mMsaaDepthRbo, mMsaaSamples, GL_DEPTH24_STENCIL8, mWidth, mHeight);
+
+    glNamedFramebufferRenderbuffer(mMsaaFbo, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, mMsaaColorRbo);
+    glNamedFramebufferRenderbuffer(mMsaaFbo, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, mMsaaDepthRbo);
+
+    // 2. 单采样 Resolve FBO (提供纹理给 ImGui::Image 与 captureToPng)
     glCreateFramebuffers(1, &mFbo);
 
     glCreateTextures(GL_TEXTURE_2D, 1, &mColorTex);
@@ -462,11 +577,7 @@ void SceneRenderer::recreateFramebuffer(int width, int height)
     glTextureParameteri(mColorTex, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTextureParameteri(mColorTex, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
-    glCreateRenderbuffers(1, &mDepthRbo);
-    glNamedRenderbufferStorage(mDepthRbo, GL_DEPTH24_STENCIL8, mWidth, mHeight);
-
     glNamedFramebufferTexture(mFbo, GL_COLOR_ATTACHMENT0, mColorTex, 0);
-    glNamedFramebufferRenderbuffer(mFbo, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, mDepthRbo);
 }
 
 void SceneRenderer::resize(int width, int height)
@@ -479,14 +590,15 @@ void SceneRenderer::resize(int width, int height)
 
 void SceneRenderer::renderSnapshot(const SimuSnapshot& snapshot, const OrbitCamera& camera)
 {
-    glBindFramebuffer(GL_FRAMEBUFFER, mFbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, mMsaaFbo);
     glViewport(0, 0, mWidth, mHeight);
 
+    glEnable(GL_MULTISAMPLE);
     glEnable(GL_DEPTH_TEST);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
 
-    // 清屏为锁定深空炭灰 #0D1117
+    // 清屏为锁定深空炭灰 #0D1117 (Alpha 恒为 1.0)
     glClearColor(0.051f, 0.067f, 0.090f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
@@ -508,7 +620,7 @@ void SceneRenderer::renderSnapshot(const SimuSnapshot& snapshot, const OrbitCame
     glBindVertexArray(mRoadVao);
     glDrawArrays(GL_TRIANGLES, 0, 6);
 
-    // 3. 拼装并上传本帧车辆实例数据 (单次 Draw Call 渲染千车)
+    // 3. 拼装并上传本帧车辆实例数据 (单次上传同时供接触阴影与立体车模共享)
     const auto& v = snapshot.vehicles;
     const std::size_t count = v.getCount();
     mLastDrawVehicleCount = count;
@@ -543,6 +655,21 @@ void SceneRenderer::renderSnapshot(const SimuSnapshot& snapshot, const OrbitCame
                              static_cast<GLsizeiptr>(count * sizeof(VehicleInstanceGpu)),
                              mlInstanceUpload.data());
 
+        // 3a. 解析柔和接触阴影 Pass (分离 Alpha 混合保持目标 Alpha=1.0，不写深度)
+        glEnable(GL_BLEND);
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
+
+        mShadowShader.bind();
+        mShadowShader.setMat4("uViewProj", viewProj);
+        mShadowShader.setVec3("uCameraPos", camPos);
+        glBindVertexArray(mShadowVao);
+        glDrawArraysInstanced(GL_TRIANGLES, 0, 6, static_cast<GLsizei>(count));
+
+        // 3b. 不透明立体车模 Pass (单次 Draw Call 渲染千车)
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+
         mVehicleShader.bind();
         mVehicleShader.setMat4("uViewProj", viewProj);
         mVehicleShader.setVec3("uCameraPos", camPos);
@@ -553,6 +680,12 @@ void SceneRenderer::renderSnapshot(const SimuSnapshot& snapshot, const OrbitCame
                                 nullptr,
                                 static_cast<GLsizei>(count));
     }
+
+    // 4. 将 4x MSAA 缓冲解析到单采样 FBO
+    glBlitNamedFramebuffer(mMsaaFbo, mFbo,
+                           0, 0, mWidth, mHeight,
+                           0, 0, mWidth, mHeight,
+                           GL_COLOR_BUFFER_BIT, GL_NEAREST);
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
