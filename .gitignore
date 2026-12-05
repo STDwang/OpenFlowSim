@@ -1,0 +1,25 @@
+# 构建产物
+build/
+out/
+x64/
+Debug/
+Release/
+*.exe
+*.dll
+*.lib
+*.pdb
+*.ilk
+*.obj
+
+# IDE 与编辑器
+.vs/
+.vscode/
+.idea/
+*.sln
+*.vcxproj*
+*.user
+CMakeUserPresets.json
+
+# 临时数据与日志
+*.log
+*.xosc.tmp

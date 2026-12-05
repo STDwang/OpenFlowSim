@@ -1,0 +1,112 @@
+/***********************************************************************
+ * 基础数据类型与仿真运行指标 (SimuTypes)
+ * 结构体字段采用 camelCase（对齐 TESSNG RunInfo / StepResult 风格）
+ ***********************************************************************/
+
+#pragma once
+
+#include <cstdint>
+#include <vector>
+
+namespace ofs
+{
+
+// 默认仿真固定步长：50Hz (0.02 秒)
+constexpr double kDefaultStepDt = 0.02;
+
+// 车辆基础静态与动态状态（SoA 布局，用于仿真内核高性能迭代与缓存友好访问）
+struct VehicleStateSoA
+{
+    // 车辆全局唯一 ID
+    std::vector<std::uint64_t> vehiIds;
+    // 所在道路 ID 与车道号
+    std::vector<std::int32_t> roadIds;
+    std::vector<std::int32_t> laneIds;
+    // 世界坐标 (米) 与航向角 (弧度)
+    std::vector<float> posX;
+    std::vector<float> posY;
+    std::vector<float> posZ;
+    std::vector<float> headingRad;
+    // 沿车道参考线的纵向坐标 s 与横向偏移 t (米)
+    std::vector<float> laneS;
+    std::vector<float> laneT;
+    // 当前速度 (m/s) 与纵向加速度 (m/s^2)
+    std::vector<float> speed;
+    std::vector<float> accel;
+    // 车辆几何尺寸：长、宽、高 (米)
+    std::vector<float> length;
+    std::vector<float> width;
+    std::vector<float> height;
+    // 灯光与交互标志位 (bit0: 刹车灯, bit1: 左转向灯, bit2: 右转向灯, bit3: Ego 自车)
+    std::vector<std::uint8_t> signalFlags;
+
+    // 预分配容量，避免仿真运行期频繁堆分配
+    void reserve(std::size_t capacity)
+    {
+        vehiIds.reserve(capacity);
+        roadIds.reserve(capacity);
+        laneIds.reserve(capacity);
+        posX.reserve(capacity);
+        posY.reserve(capacity);
+        posZ.reserve(capacity);
+        headingRad.reserve(capacity);
+        laneS.reserve(capacity);
+        laneT.reserve(capacity);
+        speed.reserve(capacity);
+        accel.reserve(capacity);
+        length.reserve(capacity);
+        width.reserve(capacity);
+        height.reserve(capacity);
+        signalFlags.reserve(capacity);
+    }
+
+    // 清空当前帧状态
+    void clear()
+    {
+        vehiIds.clear();
+        roadIds.clear();
+        laneIds.clear();
+        posX.clear();
+        posY.clear();
+        posZ.clear();
+        headingRad.clear();
+        laneS.clear();
+        laneT.clear();
+        speed.clear();
+        accel.clear();
+        length.clear();
+        width.clear();
+        height.clear();
+        signalFlags.clear();
+    }
+
+    // 获取当前活跃车辆总数
+    std::size_t getCount() const
+    {
+        return vehiIds.size();
+    }
+};
+
+// 仿真运行实时指标（用于编辑器右下角状态栏与 ImPlot 实时性能曲线）
+struct SimuRunInfo
+{
+    // 累计步数
+    std::uint64_t stepIndex = 0;
+    // 当前仿真逻辑时间 (秒)
+    double simuTimeSec = 0.0;
+    // 当前在网车辆数
+    std::size_t vehiCountRunning = 0;
+    // 最近一步物理计算耗时 (毫秒)
+    double lastStepCostMs = 0.0;
+    // 工作线程数
+    int threadCount = 1;
+};
+
+// 供 3D 渲染线程与桥接层只读消费的完整单帧快照
+struct SimuSnapshot
+{
+    SimuRunInfo runInfo;
+    VehicleStateSoA vehicles;
+};
+
+} // namespace ofs

@@ -1,0 +1,55 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 24,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "windows-headless-debug",
+      "displayName": "Windows Headless Debug (Core + Simu + Tests)",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/headless-debug",
+      "cacheVariables": {
+        "OFS_BUILD_EDITOR": "OFF",
+        "OFS_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "windows-headless-release",
+      "displayName": "Windows Headless Release (Benchmark)",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/headless-release",
+      "cacheVariables": {
+        "OFS_BUILD_EDITOR": "OFF",
+        "OFS_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "windows-editor-debug",
+      "displayName": "Windows Full Editor Debug (OpenGL 4.5 + ImGui)",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/editor-debug",
+      "cacheVariables": {
+        "OFS_BUILD_EDITOR": "ON",
+        "OFS_BUILD_TESTS": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "build-headless-debug",
+      "configurePreset": "windows-headless-debug",
+      "configuration": "Debug"
+    },
+    {
+      "name": "build-headless-release",
+      "configurePreset": "windows-headless-release",
+      "configuration": "Release"
+    }
+  ]
+}
