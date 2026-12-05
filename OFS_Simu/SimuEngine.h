@@ -12,10 +12,12 @@
 #include "DoubleBuffer.h"
 #include "IDriverModel.h"
 #include "ISimBridge.h"
+#include "RoadNetwork.h"
 #include "SimuTypes.h"
 #include "SpatialHashGrid.h"
 #include <atomic>
 #include <memory>
+#include <string>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -27,7 +29,8 @@ namespace ofs
 enum class SimuCommandType : std::uint8_t
 {
     SpawnVehicle = 0,
-    ClearAll = 1
+    ClearAll = 1,
+    TriggerCutIn = 2
 };
 
 // 线程间传递的控制命令对象
@@ -40,6 +43,7 @@ struct SimuCommand
     float posY = 0.0f;
     float speed = 10.0f;
     bool isEgo = false;
+    std::uint64_t targetVehicleId = 0;
 };
 
 class SimuEngine
@@ -57,6 +61,15 @@ public:
 
     // 绑定自动驾驶联合仿真桥接器（非拥有指针，由外部生命周期管理）
     void setSimBridge(ISimBridge* pBridge);
+
+    // 加载 ASAM OpenDRIVE (.xodr) 真实路网（需在仿真未运行或重置前调用）
+    bool loadRoadNetwork(const std::string& xodrPath, std::string& outError);
+
+    // 获取当前加载的路网只读引用（供渲染层提取 3D 路面与标线网格）
+    const RoadNetwork& getRoadNetwork() const;
+
+    // 开关 MOBIL 自动换道模型（默认开启）
+    void setLaneChangeEnabled(bool enabled);
 
     // 启动后台定步长仿真线程
     void startSimu();
@@ -101,6 +114,10 @@ private:
 
     // 当前活跃车辆的 SoA 内部状态（仅仿真线程独占写）
     VehicleStateSoA mVehicles;
+    // ASAM OpenDRIVE 静态路网与 Frenet 坐标映射
+    RoadNetwork mRoadNetwork;
+    // 是否启用 MOBIL 自动换道
+    bool mbLaneChangeEnabled = true;
     // 2D 空间哈希索引
     SpatialHashGrid mSpatialGrid;
     // 当前激活的驾驶行为模型
@@ -114,7 +131,9 @@ private:
     // 按 (roadId, laneId) 分组并按纵向 s 排序的车道车辆序列（O(1) 不限距离找前车）
     std::unordered_map<std::int64_t, std::vector<std::size_t>> mhLaneVehicleOrder;
     // Jacobi 步进临时缓冲（读旧写新，消除计算顺序依赖）
-    std::vector<float> mlNextPosX;
+    std::vector<std::int32_t> mlNextLaneId;
+    std::vector<float> mlNextLaneS;
+    std::vector<float> mlNextLaneT;
     std::vector<float> mlNextSpeed;
     std::vector<float> mlNextAccel;
     std::vector<std::uint8_t> mlNextFlags;

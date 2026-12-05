@@ -33,6 +33,21 @@ void SimuEngine::setSimBridge(ISimBridge* pBridge)
     mpSimBridge = pBridge;
 }
 
+bool SimuEngine::loadRoadNetwork(const std::string& xodrPath, std::string& outError)
+{
+    return mRoadNetwork.loadFromXodr(xodrPath, outError);
+}
+
+const RoadNetwork& SimuEngine::getRoadNetwork() const
+{
+    return mRoadNetwork;
+}
+
+void SimuEngine::setLaneChangeEnabled(bool enabled)
+{
+    mbLaneChangeEnabled = enabled;
+}
+
 void SimuEngine::startSimu()
 {
     if (mbRunning.exchange(true))
@@ -125,12 +140,105 @@ void SimuEngine::stepOnce()
         }
     }
 
-    // 3. Jacobi 双状态步进：统一读取上一帧状态计算，写入临时缓冲后再整体提交，消除计算顺序依赖
-    mlNextPosX.resize(count);
+    // 3. Jacobi 双状态步进：统一读取上一帧状态计算 IDM 跟驰与 MOBIL 换道，再整体提交
+    mlNextLaneId.resize(count);
+    mlNextLaneS.resize(count);
+    mlNextLaneT.resize(count);
     mlNextSpeed.resize(count);
     mlNextAccel.resize(count);
     mlNextFlags.resize(count);
     const float dt = static_cast<float>(mStepDt);
+
+    auto makeLaneKey = [](std::int32_t roadId, std::int32_t laneId) -> std::int64_t
+    {
+        const auto roadPart = static_cast<std::uint64_t>(static_cast<std::uint32_t>(roadId));
+        const auto lanePart = static_cast<std::uint64_t>(static_cast<std::uint32_t>(laneId));
+        return static_cast<std::int64_t>((roadPart << 32) | lanePart);
+    };
+
+    // 辅助函数：评估将车辆 i 放入目标车道 targetLaneId 时的 MOBIL 安全与加速度增益
+    auto evalMobilLaneChange = [&](std::size_t i,
+                                   std::int32_t targetLaneId,
+                                   float currSelfAccel,
+                                   float& outIncentive) -> bool
+    {
+        const std::int32_t roadId = mVehicles.roadIds[i];
+        const float selfS = mVehicles.laneS[i];
+        if (!mRoadNetwork.hasDrivingLane(roadId, targetLaneId, selfS))
+        {
+            return false;
+        }
+
+        const auto it = mhLaneVehicleOrder.find(makeLaneKey(roadId, targetLaneId));
+        float newLeadGap = 1e6f;
+        float newLeadSpeed = 0.0f;
+        bool hasNewBack = false;
+        std::size_t newBackIdx = 0;
+        float newBackGap = 1e6f;
+
+        if (it != mhLaneVehicleOrder.end() && !it->second.empty())
+        {
+            const auto& targetOrder = it->second;
+            auto upperIt = std::upper_bound(targetOrder.begin(), targetOrder.end(), selfS,
+                [this](float sVal, std::size_t idx) { return sVal < mVehicles.laneS[idx]; });
+
+            if (upperIt != targetOrder.end())
+            {
+                const std::size_t leadIdx = *upperIt;
+                const float gap = (mVehicles.laneS[leadIdx] - selfS) - 0.5f * (mVehicles.length[i] + mVehicles.length[leadIdx]);
+                if (gap < 6.0f)
+                {
+                    return false; // 与目标车道前车净距不足，拒绝换道
+                }
+                newLeadGap = gap;
+                newLeadSpeed = mVehicles.speed[leadIdx];
+            }
+
+            if (upperIt != targetOrder.begin())
+            {
+                const std::size_t backIdx = *std::prev(upperIt);
+                const float gap = (selfS - mVehicles.laneS[backIdx]) - 0.5f * (mVehicles.length[i] + mVehicles.length[backIdx]);
+                if (gap < 6.0f)
+                {
+                    return false; // 与目标车道后车净距不足，拒绝换道
+                }
+                hasNewBack = true;
+                newBackIdx = backIdx;
+                newBackGap = gap;
+            }
+        }
+
+        // 计算本车切入目标车道后的预期加速度
+        DriverPerception newSelfPerc{};
+        newSelfPerc.egoSpeed = mVehicles.speed[i];
+        newSelfPerc.desiredSpeed = 16.67f;
+        newSelfPerc.leadGap = newLeadGap;
+        newSelfPerc.leadSpeed = newLeadSpeed;
+        const float newSelfAccel = mpDriverModel->computeAction(newSelfPerc).targetAccel;
+
+        // MOBIL 安全判据：不得迫使目标车道新后车紧急制动 (a_new_back >= -3.0 m/s^2)
+        float backDelta = 0.0f;
+        if (hasNewBack)
+        {
+            DriverPerception backNewPerc{};
+            backNewPerc.egoSpeed = mVehicles.speed[newBackIdx];
+            backNewPerc.desiredSpeed = 16.67f;
+            backNewPerc.leadGap = newBackGap;
+            backNewPerc.leadSpeed = mVehicles.speed[i];
+            const float backNewAccel = mpDriverModel->computeAction(backNewPerc).targetAccel;
+            if (backNewAccel < -3.0f)
+            {
+                return false;
+            }
+            backDelta = backNewAccel - mVehicles.accel[newBackIdx];
+        }
+
+        // MOBIL 激励判据：礼貌系数 p = 0.25，换道阈值 = 0.45 m/s^2
+        constexpr float kPoliteness = 0.25f;
+        constexpr float kAccelThreshold = 0.45f;
+        outIncentive = (newSelfAccel - currSelfAccel) + kPoliteness * backDelta;
+        return outIncentive > kAccelThreshold;
+    };
 
     for (const auto& kv : mhLaneVehicleOrder)
     {
@@ -143,7 +251,7 @@ void SimuEngine::stepOnce()
             perception.egoSpeed = mVehicles.speed[i];
             perception.desiredSpeed = 16.67f; // 默认 60 km/h
 
-            // O(1) 不限距离获取同车道直接前车（彻底修复空间哈希截断导致的追尾穿模）
+            // O(1) 不限距离获取同车道直接前车
             if (k + 1 < laneCount)
             {
                 const std::size_t leadIdx = order[k + 1];
@@ -155,31 +263,103 @@ void SimuEngine::stepOnce()
 
             const DriverAction action = mpDriverModel->computeAction(perception);
             const float nextSpeed = std::max(0.0f, mVehicles.speed[i] + action.targetAccel * dt);
+            const float ds = 0.5f * (mVehicles.speed[i] + nextSpeed) * dt;
+
+            std::int32_t nextLaneId = mVehicles.laneIds[i];
+            float nextLaneT = mVehicles.laneT[i];
+
+            // 仅在车辆已回正车道中心、且非 Ego 自车被强制锁定、且受到前车阻挡时评估 MOBIL 换道
+            const bool isEgo = (mVehicles.signalFlags[i] & 0x08) != 0;
+            if (mbLaneChangeEnabled && !isEgo && std::abs(nextLaneT) < 0.15f && perception.leadGap < 40.0f)
+            {
+                float leftInc = -1e6f;
+                float rightInc = -1e6f;
+                const bool canLeft = evalMobilLaneChange(i, nextLaneId + 1, action.targetAccel, leftInc);
+                const bool canRight = evalMobilLaneChange(i, nextLaneId - 1, action.targetAccel, rightInc);
+
+                if (canLeft && (!canRight || leftInc >= rightInc))
+                {
+                    // 向左换道 (laneId + 1，位于左侧 t 更正)：切入新车道后初始横向偏移为 -3.5m，再平滑归零
+                    nextLaneId += 1;
+                    nextLaneT = -3.5f;
+                }
+                else if (canRight)
+                {
+                    // 向右换道 (laneId - 1，位于右侧 t 更负)：切入新车道后初始横向偏移为 +3.5m，再平滑归零
+                    nextLaneId -= 1;
+                    nextLaneT = 3.5f;
+                }
+            }
+
+            // 平滑横向收敛 (1.8 m/s，约 1.9 秒完成一次标准车道变换)
+            float latVel = 0.0f;
+            if (std::abs(nextLaneT) > 1e-3f)
+            {
+                const float maxStepT = 1.8f * dt;
+                if (std::abs(nextLaneT) <= maxStepT)
+                {
+                    latVel = -nextLaneT / dt;
+                    nextLaneT = 0.0f;
+                }
+                else
+                {
+                    const float dir = (nextLaneT > 0.0f) ? -1.0f : 1.0f;
+                    latVel = dir * 1.8f;
+                    nextLaneT += dir * maxStepT;
+                }
+            }
+
+            mlNextLaneId[i] = nextLaneId;
+            mlNextLaneS[i] = mVehicles.laneS[i] + ds;
+            mlNextLaneT[i] = nextLaneT;
             mlNextAccel[i] = action.targetAccel;
             mlNextSpeed[i] = nextSpeed;
-            mlNextPosX[i] = mVehicles.posX[i] + 0.5f * (mVehicles.speed[i] + nextSpeed) * dt;
 
-            // 减速度超过阈值时点亮刹车灯标志位 (bit0)
-            std::uint8_t flags = mVehicles.signalFlags[i];
+            // 灯光标志位更新：bit0 刹车灯, bit1 左转向灯, bit2 右转向灯
+            std::uint8_t flags = static_cast<std::uint8_t>(mVehicles.signalFlags[i] & ~0x07);
             if (action.targetAccel < -0.8f)
             {
                 flags |= 0x01;
             }
-            else
+            if (latVel > 0.2f)
             {
-                flags &= static_cast<std::uint8_t>(~0x01);
+                flags |= 0x02; // 向左变道转向灯
+            }
+            else if (latVel < -0.2f)
+            {
+                flags |= 0x04; // 向右变道转向灯
             }
             mlNextFlags[i] = flags;
         }
     }
 
+    // 4. 提交新状态并映射 Frenet (roadId, laneId, laneS, laneT) -> 3D 世界坐标与弯道航向
     for (std::size_t i = 0; i < count; ++i)
     {
+        const float prevLaneT = mVehicles.laneT[i];
+        mVehicles.laneIds[i] = mlNextLaneId[i];
+        mVehicles.laneS[i] = mlNextLaneS[i];
+        mVehicles.laneT[i] = mlNextLaneT[i];
         mVehicles.accel[i] = mlNextAccel[i];
         mVehicles.speed[i] = mlNextSpeed[i];
-        mVehicles.posX[i] = mlNextPosX[i];
-        mVehicles.laneS[i] = mlNextPosX[i];
         mVehicles.signalFlags[i] = mlNextFlags[i];
+
+        RoadPose pose{};
+        if (mRoadNetwork.evalLanePose(mVehicles.roadIds[i], mVehicles.laneIds[i], mVehicles.laneS[i], mVehicles.laneT[i], pose))
+        {
+            mVehicles.posX[i] = pose.posX;
+            mVehicles.posY[i] = pose.posY;
+            mVehicles.posZ[i] = pose.posZ;
+            // 换道过程中叠加微小切向横摆角，提升 3D 视觉真实感
+            const float deltaT = mVehicles.laneT[i] - prevLaneT;
+            float slipYaw = 0.0f;
+            if (std::abs(deltaT) < 1.0f) // 过滤刚切换 laneId 时的 3.5m 坐标系跳变
+            {
+                const float latV = deltaT / dt;
+                slipYaw = std::clamp(std::atan2(latV, std::max(mVehicles.speed[i], 4.0f)), -0.22f, 0.22f);
+            }
+            mVehicles.headingRad[i] = pose.headingRad + slipYaw;
+        }
     }
 
     ++mStepIndex;
@@ -202,14 +382,24 @@ void SimuEngine::processPendingCommands()
         }
         else if (cmd.type == SimuCommandType::SpawnVehicle)
         {
+            RoadPose pose{};
+            const float initS = cmd.posX;
+            if (!mRoadNetwork.evalLanePose(cmd.roadId, cmd.laneId, initS, 0.0f, pose))
+            {
+                pose.posX = cmd.posX;
+                pose.posY = cmd.posY;
+                pose.posZ = 0.0f;
+                pose.headingRad = 0.0f;
+            }
+
             mVehicles.vehiIds.push_back(mNextVehicleId++);
             mVehicles.roadIds.push_back(cmd.roadId);
             mVehicles.laneIds.push_back(cmd.laneId);
-            mVehicles.posX.push_back(cmd.posX);
-            mVehicles.posY.push_back(cmd.posY);
-            mVehicles.posZ.push_back(0.0f);
-            mVehicles.headingRad.push_back(0.0f);
-            mVehicles.laneS.push_back(cmd.posX);
+            mVehicles.posX.push_back(pose.posX);
+            mVehicles.posY.push_back(pose.posY);
+            mVehicles.posZ.push_back(pose.posZ);
+            mVehicles.headingRad.push_back(pose.headingRad);
+            mVehicles.laneS.push_back(initS);
             mVehicles.laneT.push_back(0.0f);
             mVehicles.speed.push_back(cmd.speed);
             mVehicles.accel.push_back(0.0f);
@@ -217,6 +407,58 @@ void SimuEngine::processPendingCommands()
             mVehicles.width.push_back(1.9f);
             mVehicles.height.push_back(1.5f);
             mVehicles.signalFlags.push_back(cmd.isEgo ? static_cast<std::uint8_t>(0x08) : static_cast<std::uint8_t>(0));
+        }
+        else if (cmd.type == SimuCommandType::TriggerCutIn)
+        {
+            // 查找 Ego 车辆作为切入目标车道参考
+            std::size_t egoIdx = mVehicles.getCount();
+            for (std::size_t i = 0; i < mVehicles.getCount(); ++i)
+            {
+                if ((mVehicles.signalFlags[i] & 0x08) != 0)
+                {
+                    egoIdx = i;
+                    break;
+                }
+            }
+            if (egoIdx < mVehicles.getCount())
+            {
+                const std::int32_t targetLane = mVehicles.laneIds[egoIdx];
+                const float egoS = mVehicles.laneS[egoIdx];
+                std::size_t bestIdx = mVehicles.getCount();
+                float bestDist = 1e6f;
+
+                for (std::size_t i = 0; i < mVehicles.getCount(); ++i)
+                {
+                    if (i == egoIdx || mVehicles.roadIds[i] != mVehicles.roadIds[egoIdx])
+                    {
+                        continue;
+                    }
+                    if (cmd.targetVehicleId != 0 && mVehicles.vehiIds[i] != cmd.targetVehicleId)
+                    {
+                        continue;
+                    }
+                    const std::int32_t laneDiff = mVehicles.laneIds[i] - targetLane;
+                    if (std::abs(laneDiff) != 1)
+                    {
+                        continue;
+                    }
+                    const float ds = mVehicles.laneS[i] - egoS;
+                    if (ds > 6.0f && ds < 35.0f && ds < bestDist)
+                    {
+                        bestDist = ds;
+                        bestIdx = i;
+                    }
+                }
+
+                if (bestIdx < mVehicles.getCount())
+                {
+                    const std::int32_t oldLane = mVehicles.laneIds[bestIdx];
+                    mVehicles.laneIds[bestIdx] = targetLane;
+                    // 从右侧切入 (+1) 初始偏移 -3.5m；从左侧切入 (-1) 初始偏移 +3.5m
+                    mVehicles.laneT[bestIdx] = (targetLane > oldLane) ? -3.5f : 3.5f;
+                    mVehicles.speed[bestIdx] = std::min(mVehicles.speed[bestIdx], std::max(6.0f, mVehicles.speed[egoIdx] * 0.65f));
+                }
+            }
         }
     }
 }

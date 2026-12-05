@@ -2,16 +2,16 @@
 
 > 面向自动驾驶闭环测试的轻量级 3D 交互式交通流仿真与联合仿真桥接引擎（C++20 + OpenGL 4.5 Core + ASAM OpenX）。
 
-## 当前已实现能力（M0 + M1）
+## 当前已实现能力（M0 + M1 + M2）
 
-- **无头确定性内核（Headless Core）**：`OFS_Core` / `OFS_RoadNet` / `OFS_Simu` 零 GUI 依赖，可在 Windows/Linux 无头运行与 CI 回归测试；包含 SoA 车辆状态池、IDM 跟驰模型、按车道纵向排序的前车拓扑查询、2D `SpatialHashGrid` 空间索引、`CommandQueue` 帧边界命令消费、以及无锁三缓冲快照（`DoubleBuffer` 最新胜出三缓冲实现，避免读者被写者套圈产生数据竞争）。
-- **OpenGL 4.5 Core DSA 渲染管线**：基于 `GLFW + GLAD (GL 4.5 Core) + GLM + Dear ImGui (Docking) + ImPlot`，支持单 Draw Call GPU Instancing 渲染千级立体车辆、4x MSAA 离屏 FBO、屏幕空间导数 `fwidth` 无限抗锯齿网格、程序化车道标线、解析接触阴影、Ego 自车高亮与刹车尾灯高亮。
-- **物理 + 视觉自动化验收闭环**：内置 `--capture <dir>` 无交互确定性离屏抓帧模式，配合 `OFS_SmokeTests`（含 200 m 静止前车防穿模与确定性回放回归）、`scripts/measure_frame.py`（量化门禁，含 Alpha 通道完整性断言）和 `scripts/ab_sheet.py`（盲测 A/B 对比）。
+- **无头确定性内核（Headless Core）**：`OFS_Core` / `OFS_RoadNet` / `OFS_Simu` 零 GUI 依赖，可在 Windows/Linux 无头运行与 CI 回归测试；包含 SoA 车辆状态池、IDM 跟驰 + MOBIL 多车道自动换道、按车道纵向排序的不限距前车拓扑查询、Jacobi 双状态步进、2D `SpatialHashGrid` 空间索引、`CommandQueue`（含 Cut-in 加塞命令）与无锁三缓冲快照（`TripleBuffer`）。
+- **ASAM OpenDRIVE (`.xodr`) 路网层**：集成 Apache-2.0 开源库 `pageldev/libOpenDRIVE 0.5.0`，支持解析标准 `.xodr` 直线/圆弧/缓和曲线路网、Frenet `(roadId, laneId, s, t)` ↔ 3D `(x, y, z, headingRad)` 精确映射与 3D 路面/标线三角网格提取，内置 4 车道 S 弯样例路网 [assets/maps/curved_highway.xodr](assets/maps/curved_highway.xodr)。
+- **OpenGL 4.5 Core DSA 渲染与交互编辑器**：基于 `GLFW + GLAD (GL 4.5 Core) + GLM + Dear ImGui (Docking) + ImPlot`，支持动态 OpenDRIVE 弯道路面与标线渲染、单 Draw Call GPU Instancing 渲染立体车辆、4x MSAA 离屏 FBO、屏幕空间导数 `fwidth` 无限抗锯齿网格、解析柔和接触阴影、**GPU Color-ID (`GL_R32UI`) 鼠标拾取选中车辆**、选中车辆 `ImPlot` 实时车速波形与一键触发 Cut-in 加塞。
+- **物理 + 视觉自动化验收闭环**：内置 `--capture <dir>` 无交互确定性离屏抓帧模式，配合 `OFS_SmokeTests`（含跨网格防穿模、无锁三缓冲并发、OpenDRIVE 弯道映射与 MOBIL 换道回归）、`scripts/measure_frame.py`（量化门禁，含 Alpha=255 断言）和 `scripts/ab_sheet.py`（盲测 A/B 对比）。
 
-## 开发路线图（计划中）
+## 开发路线图（M3 计划中）
 
-- **M2（真实路网与 3D 交互编辑）**：集成 `libOpenDRIVE` 解析真实 `.xodr` 弯道/多车道路网与 Frenet 坐标映射；实现 MOBIL 换道；接入 `ImGuizmo` 3D 拖拽设 Cut-in 加塞事件与 GPU Color-ID Picking 拾取选中车辆查看 `ImPlot` 实时速度/加速度曲线；引入 OpenMP / 线程池并行化 Jacobi 双状态步进。
-- **M3（渲染进阶与智驾闭环桥接）**：`RGBA16F` 线性工作流 + 尾灯/Ego HDR Bloom 后处理；基于 `pugixml` 导出 ASAM OpenSCENARIO (`.xosc`)；实现 `ISimBridge` 对接 `esmini`（及可选 CARLA Co-Sim）；5,000 / 10,000 车性能压测。
+- **M3（渲染进阶与智驾闭环桥接）**：`RGBA16F` 线性工作流 + 尾灯/Ego HDR Bloom 后处理；基于 `pugixml` 导出 ASAM OpenSCENARIO (`.xosc`)；实现 `ISimBridge` 对接 `esmini`（及可选 CARLA Co-Sim）；5,000 / 10,000 车性能压测与 60fps 演示录屏。
 
 ## 五层单向依赖架构
 

@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<OpenDRIVE>
+    <header revMajor="1" revMinor="4" name="OpenFlowSim_CurvedHighway" version="1.00" date="2026-12-05T12:00:00" north="2000.0" south="-2000.0" east="6000.0" west="-200.0"/>
+    <road name="MainHighway_S_Curve" length="3600.0" id="1" junction="-1">
+        <planView>
+            <!-- 段 1: 直线引入 260m -->
+            <geometry s="0.0" x="0.0" y="0.0" hdg="0.0" length="260.0">
+                <line/>
+            </geometry>
+            <!-- 段 2: 平滑左转大半径圆弧 (R=450m, 弧长 260m, 偏转约 33.1 度) -->
+            <geometry s="260.0" x="260.0" y="0.0" hdg="0.0" length="260.0">
+                <arc curvature="0.0022222222"/>
+            </geometry>
+            <!-- 段 3: 斜向直道连接 280m -->
+            <geometry s="520.0" x="505.752672" y="73.112031" hdg="0.577777772" length="280.0">
+                <line/>
+            </geometry>
+            <!-- 段 4: 平滑右转反曲圆弧 (R=450m, 弧长 260m, 回正至 hdg=0) -->
+            <geometry s="800.0" x="740.305298" y="226.059887" hdg="0.577777772" length="260.0">
+                <arc curvature="-0.0022222222"/>
+            </geometry>
+            <!-- 段 5: 长直道高速段 2540m (支撑千车平滑展开) -->
+            <geometry s="1060.0" x="986.057970" y="299.171918" hdg="0.0" length="2540.0">
+                <line/>
+            </geometry>
+        </planView>
+        <elevationProfile>
+            <elevation s="0.0" a="0.0" b="0.0" c="0.0" d="0.0"/>
+        </elevationProfile>
+        <lateralProfile/>
+        <lanes>
+            <laneSection s="0.0">
+                <center>
+                    <lane id="0" type="none" level="false">
+                        <roadMark sOffset="0.0" type="solid" weight="standard" color="standard" width="0.16" laneChange="none"/>
+                    </lane>
+                </center>
+                <right>
+                    <lane id="-1" type="driving" level="false">
+                        <width sOffset="0.0" a="3.5" b="0.0" c="0.0" d="0.0"/>
+                        <roadMark sOffset="0.0" type="broken" weight="standard" color="standard" width="0.12" laneChange="both"/>
+                    </lane>
+                    <lane id="-2" type="driving" level="false">
+                        <width sOffset="0.0" a="3.5" b="0.0" c="0.0" d="0.0"/>
+                        <roadMark sOffset="0.0" type="broken" weight="standard" color="standard" width="0.12" laneChange="both"/>
+                    </lane>
+                    <lane id="-3" type="driving" level="false">
+                        <width sOffset="0.0" a="3.5" b="0.0" c="0.0" d="0.0"/>
+                        <roadMark sOffset="0.0" type="broken" weight="standard" color="standard" width="0.12" laneChange="both"/>
+                    </lane>
+                    <lane id="-4" type="driving" level="false">
+                        <width sOffset="0.0" a="3.5" b="0.0" c="0.0" d="0.0"/>
+                        <roadMark sOffset="0.0" type="solid" weight="standard" color="standard" width="0.16" laneChange="none"/>
+                    </lane>
+                </right>
+            </laneSection>
+        </lanes>
+    </road>
+</OpenDRIVE>

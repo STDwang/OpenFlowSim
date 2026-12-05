@@ -27,49 +27,89 @@
 namespace
 {
 
-// 构建确定性 1,000 车测试场景（按 IDM 平衡间距生成平稳自由流，仅在前置瓶颈处触发真实急刹冲击波）
-void seedDeterministicTraffic(ofs::SimuEngine& engine, int vehicleCount = 1000)
+// 查找默认 OpenDRIVE S 弯样例路网路径（兼容任意工作目录与双击 build/editor-release/bin/Release/OFS_Editor.exe）
+std::string resolveDefaultXodrPath(const char* argv0)
 {
-    engine.enqueueCommand(ofs::SimuCommand{ofs::SimuCommandType::ClearAll, 0, 0, 0.0f, 0.0f, 0.0f, false});
+    std::vector<std::filesystem::path> searchRoots;
+    searchRoots.push_back(std::filesystem::current_path());
+    if (argv0 != nullptr && argv0[0] != '\0')
+    {
+        std::error_code ec;
+        const auto exePath = std::filesystem::weakly_canonical(std::filesystem::path(argv0), ec);
+        if (!ec && exePath.has_parent_path())
+        {
+            searchRoots.push_back(exePath.parent_path());
+        }
+    }
 
-    // IDM 默认参数 (s0=2.0, T=1.4, v0=16.67, delta=4.0) 下，v=13.5 m/s 的平衡车心间距约 32.2m
-    // 取 33.5m 基准间距 + 确定性微扰，保证 t=0 全网零误刹；仅在 row=12 放慢速瓶颈车向上游传播真实急刹波
+    for (const auto& root : searchRoots)
+    {
+        std::filesystem::path cur = root;
+        for (int depth = 0; depth < 6; ++depth)
+        {
+            const auto candidate = cur / "assets" / "maps" / "curved_highway.xodr";
+            if (std::filesystem::exists(candidate))
+            {
+                return candidate.string();
+            }
+            if (!cur.has_parent_path() || cur.parent_path() == cur)
+            {
+                break;
+            }
+            cur = cur.parent_path();
+        }
+    }
+    return {};
+}
+
+// 构建确定性平衡车流（自动适配 OpenDRIVE 弯道长度，在弯道核心段放置 Ego 与慢速瓶颈触发真实急刹波）
+void seedDeterministicTraffic(ofs::SimuEngine& engine, int vehicleCount = 400)
+{
+    engine.enqueueCommand(ofs::SimuCommand{ofs::SimuCommandType::ClearAll, 0, 0, 0.0f, 0.0f, 0.0f, false, 0});
+
+    // IDM 默认参数下，v=13.5 m/s 的平衡车心间距约 32.2m；取 33.5m 基准间距保证 t=0 全网零误刹
     constexpr float kBaseSpacing = 33.5f;
     constexpr float kCruiseSpeed = 13.5f;
+    const float roadLen = engine.getRoadNetwork().getRoadLength(1);
+    const int maxRows = std::max(16, static_cast<int>((roadLen - 60.0f) / kBaseSpacing));
+    const int actualCount = std::min(vehicleCount, maxRows * 4);
 
-    for (int i = 0; i < vehicleCount; ++i)
+    // Ego 放在 row=10 (s ~ 345m，正好位于 S 弯第一个大半径左弯正中)，瓶颈车在 row=11
+    constexpr int kEgoRow = 10;
+    constexpr int kBottleneckRow = 11;
+
+    for (int i = 0; i < actualCount; ++i)
     {
         const int row = i / 4;
         const int laneIdx = i % 4;
         const int laneId = -(laneIdx + 1);
         const float y = static_cast<float>(laneId) * 3.5f;
 
-        // 确定性伪随机纵向扰动 [-2.0m, +2.0m] + 各车道自然错位，避免四车并排“阅兵感”
+        // 确定性伪随机纵向扰动 + 各车道自然错位，避免四车并排“阅兵感”
         const int hashVal = ((i * 2654435761u) >> 16) & 0xFF;
         const float jitterX = (static_cast<float>(hashVal) / 255.0f - 0.5f) * 4.0f;
         const float laneStagger = static_cast<float>((laneIdx * 2 + (row % 2)) % 4) * 7.5f;
-        const float x = static_cast<float>(row) * kBaseSpacing + laneStagger + jitterX;
+        const float s = 12.0f + static_cast<float>(row) * kBaseSpacing + laneStagger + jitterX;
 
-        const bool isEgo = (row == 11 && laneIdx == 1); // 紧跟瓶颈车后方一排，位于急刹冲击波前沿
+        const bool isEgo = (row == kEgoRow && laneIdx == 1);
         float initSpeed = kCruiseSpeed;
-        if (row == 12)
+        if (row == kBottleneckRow)
         {
-            // 前方慢车瓶颈，仅促使后方相邻车排自然逼近并依次点亮红尾灯 (#FF4D4F)
             initSpeed = 1.8f;
         }
-        else if (row == 11)
+        else if (row == kEgoRow)
         {
-            // 瓶颈紧邻上游车排稍快逼近，确保在 step=50 时形成清晰冲击波梯度
             initSpeed = 15.8f;
         }
         engine.enqueueCommand(ofs::SimuCommand{
             ofs::SimuCommandType::SpawnVehicle,
             1,
             laneId,
-            x,
+            s,
             y,
             initSpeed,
-            isEgo
+            isEgo,
+            0
         });
     }
 }
@@ -112,12 +152,22 @@ glm::vec3 findEgoFocus(const ofs::SimuSnapshot& snap)
 int main(int argc, char** argv)
 {
     std::string captureDir;
+    std::string xodrPath;
     for (int i = 1; i + 1 < argc; ++i)
     {
-        if (std::string(argv[i]) == "--capture")
+        const std::string arg = argv[i];
+        if (arg == "--capture")
         {
             captureDir = argv[i + 1];
         }
+        else if (arg == "--xodr")
+        {
+            xodrPath = argv[i + 1];
+        }
+    }
+    if (xodrPath.empty())
+    {
+        xodrPath = resolveDefaultXodrPath(argc > 0 ? argv[0] : nullptr);
     }
     const bool isCaptureMode = !captureDir.empty();
 
@@ -166,7 +216,20 @@ int main(int argc, char** argv)
     }
 
     ofs::SimuEngine simuEngine(ofs::kDefaultStepDt);
-    seedDeterministicTraffic(simuEngine, 1000);
+    if (!xodrPath.empty())
+    {
+        std::string mapErr;
+        if (simuEngine.loadRoadNetwork(xodrPath, mapErr))
+        {
+            renderer.uploadRoadMesh(simuEngine.getRoadNetwork().buildRenderMesh(0.25));
+            std::cout << "[OpenDRIVE OK] 已加载路网: " << xodrPath << "\n";
+        }
+        else
+        {
+            std::cerr << "[OpenDRIVE WARN] " << mapErr << "，已回退默认直道\n";
+        }
+    }
+    seedDeterministicTraffic(simuEngine, 400);
     ofs::OrbitCamera camera;
 
     // ── 分支 1：Gate B 确定性离屏抓帧模式 ──
@@ -226,7 +289,11 @@ int main(int argc, char** argv)
 
     std::vector<float> stepCostHistory;
     stepCostHistory.reserve(240);
+    std::vector<float> selectedSpeedHistory;
+    selectedSpeedHistory.reserve(240);
     bool bFollowEgo = true;
+    bool bLaneChangeEnabled = true;
+    std::uint64_t selectedVehicleId = 0;
 
     while (!glfwWindowShouldClose(pWindow))
     {
@@ -238,10 +305,33 @@ int main(int argc, char** argv)
             camera.setTarget(findEgoFocus(snap));
         }
 
+        // 查找当前选中车辆（若未手动拾取则默认跟踪 Ego）
+        std::size_t trackedIdx = snap.vehicles.getCount();
+        for (std::size_t i = 0; i < snap.vehicles.getCount(); ++i)
+        {
+            if (selectedVehicleId != 0 && snap.vehicles.vehiIds[i] == selectedVehicleId)
+            {
+                trackedIdx = i;
+                break;
+            }
+            if (selectedVehicleId == 0 && (snap.vehicles.signalFlags[i] & 0x08) != 0)
+            {
+                trackedIdx = i;
+            }
+        }
+
         stepCostHistory.push_back(static_cast<float>(snap.runInfo.lastStepCostMs));
         if (stepCostHistory.size() > 240)
         {
             stepCostHistory.erase(stepCostHistory.begin());
+        }
+        if (trackedIdx < snap.vehicles.getCount())
+        {
+            selectedSpeedHistory.push_back(snap.vehicles.speed[trackedIdx]);
+            if (selectedSpeedHistory.size() > 240)
+            {
+                selectedSpeedHistory.erase(selectedSpeedHistory.begin());
+            }
         }
 
         ImGui_ImplOpenGL3_NewFrame();
@@ -249,10 +339,17 @@ int main(int argc, char** argv)
         ImGui::NewFrame();
 
         // 全屏 DockSpace
-        ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport());
+        const ImGuiViewport* mainVp = ImGui::GetMainViewport();
+        ImGui::DockSpaceOverViewport(0, mainVp);
+
+        // 首次启动时设定合理的左右分屏默认布局（右侧 3D 视口占比 > 75%，彻底杜绝 32x32 折叠消失）
+        constexpr float kLeftPanelWidth = 340.0f;
+        ImGui::SetNextWindowPos(mainVp->WorkPos, ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(kLeftPanelWidth, mainVp->WorkSize.y), ImGuiCond_FirstUseEver);
 
         // 左侧控制面板
         ImGui::Begin("Simulation Control");
+        ImGui::Text("Map: %s", simuEngine.getRoadNetwork().isLoaded() ? "OpenDRIVE (.xodr)" : "Default Straight");
         ImGui::Text("Vehicles: %zu", snap.runInfo.vehiCountRunning);
         ImGui::Text("Simu Time: %.2f s (Step %llu)", snap.runInfo.simuTimeSec, static_cast<unsigned long long>(snap.runInfo.stepIndex));
         ImGui::Text("Step Cost: %.3f ms (50Hz Budget: 20.0 ms)", snap.runInfo.lastStepCostMs);
@@ -277,13 +374,27 @@ int main(int argc, char** argv)
             }
         }
 
-        if (ImGui::Button("Reset 1,000 Vehicles", ImVec2(-1.0f, 26.0f)))
+        if (ImGui::Button("Trigger Cut-in Ahead of Ego", ImVec2(-1.0f, 26.0f)))
         {
-            seedDeterministicTraffic(simuEngine, 1000);
+            simuEngine.enqueueCommand(ofs::SimuCommand{
+                ofs::SimuCommandType::TriggerCutIn, 1, 0, 0.0f, 0.0f, 0.0f, false, 0
+            });
+        }
+
+        if (ImGui::Button("Reset Curved Highway Traffic", ImVec2(-1.0f, 26.0f)))
+        {
+            seedDeterministicTraffic(simuEngine, 400);
+            selectedVehicleId = 0;
+            selectedSpeedHistory.clear();
             if (!simuEngine.isRunning())
             {
                 simuEngine.stepOnce();
             }
+        }
+
+        if (ImGui::Checkbox("MOBIL Auto Lane-Change", &bLaneChangeEnabled))
+        {
+            simuEngine.setLaneChangeEnabled(bLaneChangeEnabled);
         }
 
         ImGui::Separator();
@@ -295,7 +406,29 @@ int main(int argc, char** argv)
         if (ImGui::Button("Cam: Street")) camera.applyPreset(ofs::CameraPreset::StreetDetail, findEgoFocus(snap));
 
         ImGui::Separator();
-        if (ImPlot::BeginPlot("Simu Step Cost (ms)", ImVec2(-1.0f, 160.0f)))
+        if (trackedIdx < snap.vehicles.getCount())
+        {
+            ImGui::Text("Inspected Vehicle #%llu (Lane %d)",
+                        static_cast<unsigned long long>(snap.vehicles.vehiIds[trackedIdx]),
+                        snap.vehicles.laneIds[trackedIdx]);
+            ImGui::Text("s=%.1f m | v=%.2f m/s | a=%.2f m/s2",
+                        snap.vehicles.laneS[trackedIdx],
+                        snap.vehicles.speed[trackedIdx],
+                        snap.vehicles.accel[trackedIdx]);
+        }
+        else
+        {
+            ImGui::Text("Click any vehicle in 3D Viewport to inspect");
+        }
+
+        if (ImPlot::BeginPlot("Vehicle Speed (m/s)", ImVec2(-1.0f, 130.0f)))
+        {
+            ImPlot::SetupAxes("Frame", "m/s", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+            ImPlot::PlotLine("Speed", selectedSpeedHistory.data(), static_cast<int>(selectedSpeedHistory.size()));
+            ImPlot::EndPlot();
+        }
+
+        if (ImPlot::BeginPlot("Simu Step Cost (ms)", ImVec2(-1.0f, 120.0f)))
         {
             ImPlot::SetupAxes("Frame", "ms", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
             ImPlot::PlotLine("Step ms", stepCostHistory.data(), static_cast<int>(stepCostHistory.size()));
@@ -303,19 +436,35 @@ int main(int argc, char** argv)
         }
         ImGui::End();
 
-        // 主 3D 视口 (占比 >= 70%)
+        // 主 3D 视口 (默认铺满右侧 > 75% 区域)
+        ImGui::SetNextWindowPos(ImVec2(mainVp->WorkPos.x + kLeftPanelWidth, mainVp->WorkPos.y), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(std::max(320.0f, mainVp->WorkSize.x - kLeftPanelWidth), mainVp->WorkSize.y),
+                                 ImGuiCond_FirstUseEver);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
         ImGui::Begin("3D Viewport (OpenGL 4.5 Core)");
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         if (avail.x > 64.0f && avail.y > 64.0f)
         {
+            const ImVec2 imageOrigin = ImGui::GetCursorScreenPos();
             renderer.resize(static_cast<int>(avail.x), static_cast<int>(avail.y));
-            renderer.renderSnapshot(snap, camera);
+            renderer.renderSnapshot(snap, camera, selectedVehicleId);
 
-            // 鼠标在 3D 视口内交互控制相机
+            // 鼠标在 3D 视口内交互控制相机与 GPU Color-ID 拾取
             if (ImGui::IsWindowHovered())
             {
-                if (ImGui::IsMouseDragging(ImGuiMouseButton_Left))
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+                {
+                    const ImVec2 mousePos = ImGui::GetMousePos();
+                    const int px = static_cast<int>(mousePos.x - imageOrigin.x);
+                    const int py = static_cast<int>(mousePos.y - imageOrigin.y);
+                    const std::uint64_t picked = renderer.pickVehicleAtPixel(snap, camera, px, py);
+                    if (picked != 0)
+                    {
+                        selectedVehicleId = picked;
+                        selectedSpeedHistory.clear();
+                    }
+                }
+                if (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 4.0f))
                 {
                     const ImVec2 delta = ImGui::GetIO().MouseDelta;
                     camera.rotate(-delta.x * 0.006f, delta.y * 0.006f);

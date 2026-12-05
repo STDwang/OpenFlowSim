@@ -6,6 +6,7 @@
 #include "SimuEngine.h"
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 
 #define OFS_CHECK(cond, msg)                                                                                           \
@@ -22,9 +23,10 @@ int main()
 {
     using namespace ofs;
 
-    // 1. 验证两车同车道跟驰：后车高速逼近低速前车时应触发减速且不发生碰撞
+    // 1. 验证两车同车道跟驰：后车高速逼近低速前车时应触发减速且不发生碰撞（关闭换道测纯跟驰）
     {
         SimuEngine engine(0.02);
+        engine.setLaneChangeEnabled(false);
         SimuCommand leadCar{SimuCommandType::SpawnVehicle, 1, -1, 30.0f, 0.0f, 5.0f};
         SimuCommand egoCar{SimuCommandType::SpawnVehicle, 1, -1, 10.0f, 0.0f, 16.0f};
         engine.enqueueCommand(leadCar);
@@ -41,9 +43,10 @@ int main()
         std::cout << "[PASS] IDM 跟驰安全间距测试通过\n";
     }
 
-    // 1b. P0-1 回归测试：60 km/h 追 45 m 外跨网格静止前车（原 20m 空间哈希 cell 0 看不到 cell 2，会延迟感知致穿模）
+    // 1b. P0-1 回归测试：60 km/h 追 45 m 外跨网格静止前车（关闭换道测纯纵向感知）
     {
         SimuEngine engine(0.02);
+        engine.setLaneChangeEnabled(false);
         // 静止前车停在 x=45.0 (cell 2)，后车在 x=0.0 (cell 0) 以 16.67 m/s (60 km/h) 驶近
         engine.enqueueCommand(SimuCommand{SimuCommandType::SpawnVehicle, 1, -1, 45.0f, -3.5f, 0.0f});
         engine.enqueueCommand(SimuCommand{SimuCommandType::SpawnVehicle, 1, -1, 0.0f, -3.5f, 16.67f});
@@ -138,6 +141,65 @@ int main()
             totalMs += benchEngine.getLatestSnapshot().runInfo.lastStepCostMs;
         }
         std::cout << "[BENCH] 1,000 车平均单步耗时: " << (totalMs / kBenchSteps) << " ms (50Hz 预算: 20.0 ms)\n";
+    }
+
+    // 4. M2 回归测试：ASAM OpenDRIVE (.xodr) 弯道解析、Frenet 航向映射与 3D 路面网格提取
+    {
+        std::string xodrPath;
+        for (const char* p : {"assets/maps/curved_highway.xodr",
+                              "../assets/maps/curved_highway.xodr",
+                              "../../assets/maps/curved_highway.xodr",
+                              "../../../assets/maps/curved_highway.xodr"})
+        {
+            if (std::filesystem::exists(p))
+            {
+                xodrPath = p;
+                break;
+            }
+        }
+        OFS_CHECK(!xodrPath.empty(), "未找到样例路网 assets/maps/curved_highway.xodr");
+
+        SimuEngine engine(0.02);
+        std::string err;
+        OFS_CHECK(engine.loadRoadNetwork(xodrPath, err), "OpenDRIVE 样例路网加载失败");
+        RoadPose straightPose{};
+        RoadPose curvePose{};
+        OFS_CHECK(engine.getRoadNetwork().evalLanePose(1, -2, 100.0f, 0.0f, straightPose), "直道段位姿查询失败");
+        OFS_CHECK(engine.getRoadNetwork().evalLanePose(1, -2, 390.0f, 0.0f, curvePose), "弯道段位姿查询失败");
+        OFS_CHECK(std::abs(straightPose.headingRad) < 0.02f, "直道段航向角应接近 0");
+        OFS_CHECK(curvePose.headingRad > 0.20f, "圆弧左弯段航向角应显著为正");
+
+        const RoadMeshData mesh = engine.getRoadNetwork().buildRenderMesh(0.3);
+        OFS_CHECK(!mesh.surfaceIndices.empty() && !mesh.markingIndices.empty(), "OpenDRIVE 路面或标线网格为空");
+        std::cout << "[PASS] OpenDRIVE 弯道解析与 3D 网格提取测试通过 (curveHdg=" << curvePose.headingRad
+                  << " rad, surfaceTris=" << (mesh.surfaceIndices.size() / 3) << ")\n";
+    }
+
+    // 5. M2 回归测试：MOBIL 多车道换道超车且全程零穿模
+    {
+        SimuEngine engine(0.02);
+        engine.setLaneChangeEnabled(true);
+        // 车道 -2 上有一辆慢车 (x=45m, v=4m/s)，后方高速车 (x=15m, v=16m/s) 应自动变道至相邻空闲车道
+        engine.enqueueCommand(SimuCommand{SimuCommandType::SpawnVehicle, 1, -2, 45.0f, -7.0f, 4.0f, false, 0});
+        engine.enqueueCommand(SimuCommand{SimuCommandType::SpawnVehicle, 1, -2, 15.0f, -7.0f, 16.0f, false, 0});
+
+        bool changedLane = false;
+        for (int step = 0; step < 250; ++step)
+        {
+            engine.stepOnce();
+            const auto& v = engine.getLatestSnapshot().vehicles;
+            if (v.laneIds[1] != -2)
+            {
+                changedLane = true;
+            }
+            if (v.laneIds[0] == v.laneIds[1])
+            {
+                const float netGap = std::abs(v.laneS[0] - v.laneS[1]) - 4.5f;
+                OFS_CHECK(netGap > 1.5f, "MOBIL 多车道测试发生同车道穿模");
+            }
+        }
+        OFS_CHECK(changedLane, "高速后车受慢车阻挡且旁道空闲时应触发 MOBIL 自动换道");
+        std::cout << "[PASS] MOBIL 多车道自动换道与零穿模测试通过\n";
     }
 
     return 0;

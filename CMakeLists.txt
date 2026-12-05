@@ -33,6 +33,7 @@ add_subdirectory(OFS_Core)
 add_subdirectory(OFS_Interfaces)
 
 # L1: 标准路网 (OpenDRIVE) 与空间索引
+include(cmake/CoreDependencies.cmake)
 add_subdirectory(OFS_RoadNet)
 
 # L2: 确定性多线程仿真内核 (无头可独立运行)

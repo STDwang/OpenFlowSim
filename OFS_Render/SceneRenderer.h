@@ -51,8 +51,19 @@ public:
     // 调整离屏 FBO 分辨率
     void resize(int width, int height);
 
-    // 将当前仿真快照渲染至离屏 FBO
-    void renderSnapshot(const SimuSnapshot& snapshot, const OrbitCamera& camera);
+    // 上传 OpenDRIVE 三角化路面与标线网格（传入后自动替代默认直道渲染）
+    void uploadRoadMesh(const RoadMeshData& meshData);
+
+    // 将当前仿真快照渲染至离屏 FBO (selectedVehicleId != 0 时高亮选中车辆)
+    void renderSnapshot(const SimuSnapshot& snapshot,
+                        const OrbitCamera& camera,
+                        std::uint64_t selectedVehicleId = 0);
+
+    // GPU Color-ID 离屏拾取：按视口像素坐标 (左上角原点) 返回命中的车辆 ID，未命中返回 0
+    std::uint64_t pickVehicleAtPixel(const SimuSnapshot& snapshot,
+                                     const OrbitCamera& camera,
+                                     int pixelX,
+                                     int pixelY);
 
     // 将当前离屏 FBO 内容导出为无损 PNG (用于 Gate B --capture 确定性验收)
     bool captureToPng(const std::string& filePath) const;
@@ -76,21 +87,37 @@ private:
     GLuint mMsaaDepthRbo = 0;
     GLuint mFbo = 0;
     GLuint mColorTex = 0;
+    // GPU Color-ID 拾取离屏 FBO (GL_R32UI 整型缓冲)
+    GLuint mPickFbo = 0;
+    GLuint mPickIdTex = 0;
+    GLuint mPickDepthRbo = 0;
     int mMsaaSamples = 4;
     int mWidth = 1280;
     int mHeight = 720;
 
-    // 四个核心着色器程序
+    // 核心着色器程序
     GlShaderProgram mGridShader;
     GlShaderProgram mRoadShader;
+    GlShaderProgram mOdrRoadShader;
     GlShaderProgram mShadowShader;
     GlShaderProgram mVehicleShader;
+    GlShaderProgram mPickShader;
 
-    // 地面网格与路面 VAO/VBO
+    // 地面网格与默认直道 VAO/VBO
     GLuint mGridVao = 0;
     GLuint mGridVbo = 0;
     GLuint mRoadVao = 0;
     GLuint mRoadVbo = 0;
+
+    // OpenDRIVE 动态三角化路面与标线 VAO/VBO/EBO
+    GLuint mOdrSurfaceVao = 0;
+    GLuint mOdrSurfaceVbo = 0;
+    GLuint mOdrSurfaceEbo = 0;
+    GLsizei mOdrSurfaceIndexCount = 0;
+    GLuint mOdrMarkVao = 0;
+    GLuint mOdrMarkVbo = 0;
+    GLuint mOdrMarkEbo = 0;
+    GLsizei mOdrMarkIndexCount = 0;
 
     // 接触阴影解析 Quad VAO/VBO (复用 mInstanceVbo)
     GLuint mShadowVao = 0;

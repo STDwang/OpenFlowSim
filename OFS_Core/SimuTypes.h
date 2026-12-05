@@ -109,4 +109,31 @@ struct SimuSnapshot
     VehicleStateSoA vehicles;
 };
 
+// 路网 3D 三角化渲染顶点（支持任意 OpenDRIVE 弯道与标线，彻底解除直道硬编码）
+struct RoadMeshVertex
+{
+    float posX = 0.0f;
+    float posY = 0.0f;
+    float posZ = 0.0f;
+    float normX = 0.0f;
+    float normY = 0.0f;
+    float normZ = 1.0f;
+    float sCoord = 0.0f;
+    float tCoord = 0.0f;
+};
+
+// 从 OpenDRIVE 路网提取的路面与标线 3D 渲染网格数据
+struct RoadMeshData
+{
+    std::vector<RoadMeshVertex> surfaceVerts;
+    std::vector<std::uint32_t> surfaceIndices;
+    std::vector<RoadMeshVertex> markingVerts;
+    std::vector<std::uint32_t> markingIndices;
+
+    bool isEmpty() const
+    {
+        return surfaceIndices.empty();
+    }
+};
+
 } // namespace ofs

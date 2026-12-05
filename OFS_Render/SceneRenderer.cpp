@@ -129,6 +129,99 @@ void main()
 }
 )GLSL";
 
+// ── 2.2 ASAM OpenDRIVE 动态三角化路面与标线着色器 ──
+const char* kOdrRoadVertexSrc = R"GLSL(
+#version 450 core
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec2 aSt;
+
+uniform mat4 uViewProj;
+out vec3 vWorldPos;
+out vec3 vNormal;
+out vec2 vSt;
+
+void main()
+{
+    vWorldPos = aPos;
+    vNormal = aNormal;
+    vSt = aSt;
+    gl_Position = uViewProj * vec4(aPos, 1.0);
+}
+)GLSL";
+
+const char* kOdrRoadFragmentSrc = R"GLSL(
+#version 450 core
+in vec3 vWorldPos;
+in vec3 vNormal;
+in vec2 vSt;
+
+uniform vec3 uCameraPos;
+uniform float uIsMarking;
+out vec4 FragColor;
+
+void main()
+{
+    vec3 bgDeep = vec3(0.051, 0.067, 0.090);      // #0D1117
+    vec3 roadCol = vec3(0.106, 0.133, 0.173);     // #1B222C
+    vec3 markCol = vec3(0.863, 0.890, 0.925);     // #DCE3EC
+
+    vec3 color;
+    if (uIsMarking > 0.5)
+    {
+        // OpenDRIVE 标线柔白分层，避免纯白刺眼
+        color = mix(roadCol, markCol, 0.78);
+    }
+    else
+    {
+        // 利用 OpenDRIVE 横向坐标 t 制造微弱车道胎痕明暗层次
+        float laneLocal = fract(abs(vSt.y) / 3.5);
+        float wheelWear = 1.0 - 0.08 * exp(-pow((laneLocal - 0.5) * 3.5, 2.0));
+        color = roadCol * wheelWear;
+    }
+
+    float dist = length(vWorldPos.xy - uCameraPos.xy);
+    float fog = clamp(1.0 - exp(-dist * 0.0026), 0.0, 1.0);
+    color = mix(color, bgDeep, fog);
+
+    FragColor = vec4(color, 1.0);
+}
+)GLSL";
+
+// ── 2.3 GPU Color-ID 拾取着色器 (输出 gl_InstanceID + 1 到 GL_R32UI) ──
+const char* kPickVertexSrc = R"GLSL(
+#version 450 core
+layout(location = 0) in vec3 aLocalPos;
+layout(location = 3) in vec4 iPosHeading;
+layout(location = 4) in vec4 iSizeFlags;
+
+uniform mat4 uViewProj;
+flat out uint vInstanceIdPlusOne;
+
+void main()
+{
+    vec3 scaled = aLocalPos * iSizeFlags.xyz;
+    float c = cos(iPosHeading.w);
+    float s = sin(iPosHeading.w);
+    mat2 rot = mat2(c, s, -s, c);
+
+    vec2 worldXY = rot * scaled.xy + iPosHeading.xy;
+    vec3 worldPos = vec3(worldXY, scaled.z + iPosHeading.z);
+    vInstanceIdPlusOne = uint(gl_InstanceID + 1);
+    gl_Position = uViewProj * vec4(worldPos, 1.0);
+}
+)GLSL";
+
+const char* kPickFragmentSrc = R"GLSL(
+#version 450 core
+flat in uint vInstanceIdPlusOne;
+layout(location = 0) out uint oPickedId;
+void main()
+{
+    oPickedId = vInstanceIdPlusOne;
+}
+)GLSL";
+
 // ── 2.5 解析柔和接触阴影着色器 (GPU Instanced Quad, 不写深度) ──
 const char* kShadowVertexSrc = R"GLSL(
 #version 450 core
@@ -245,6 +338,7 @@ void main()
     int flags = int(vFlags + 0.5);
     bool isBraking = (flags & 1) != 0;
     bool isEgo = (flags & 8) != 0;
+    bool isSelected = (flags & 16) != 0;
 
     vec3 N = normalize(vNormal);
     vec3 V = normalize(uCameraPos - vWorldPos);
@@ -268,6 +362,12 @@ void main()
         {
             // Ego 自车增加冰青菲涅尔轮廓高亮
             color += egoBase * (0.28 + 0.55 * fresnel);
+        }
+        else if (isSelected)
+        {
+            // GPU 拾取选中车辆：叠加琥珀金轮廓高亮
+            vec3 selCol = vec3(0.96, 0.62, 0.04);
+            color += selCol * (0.22 + 0.65 * fresnel);
         }
     }
     else if (vPartId < 2.5)
@@ -365,13 +465,21 @@ void SceneRenderer::shutdown()
 {
     mGridShader.destroy();
     mRoadShader.destroy();
+    mOdrRoadShader.destroy();
     mShadowShader.destroy();
     mVehicleShader.destroy();
+    mPickShader.destroy();
 
     if (mGridVbo) glDeleteBuffers(1, &mGridVbo);
     if (mGridVao) glDeleteVertexArrays(1, &mGridVao);
     if (mRoadVbo) glDeleteBuffers(1, &mRoadVbo);
     if (mRoadVao) glDeleteVertexArrays(1, &mRoadVao);
+    if (mOdrSurfaceEbo) glDeleteBuffers(1, &mOdrSurfaceEbo);
+    if (mOdrSurfaceVbo) glDeleteBuffers(1, &mOdrSurfaceVbo);
+    if (mOdrSurfaceVao) glDeleteVertexArrays(1, &mOdrSurfaceVao);
+    if (mOdrMarkEbo) glDeleteBuffers(1, &mOdrMarkEbo);
+    if (mOdrMarkVbo) glDeleteBuffers(1, &mOdrMarkVbo);
+    if (mOdrMarkVao) glDeleteVertexArrays(1, &mOdrMarkVao);
     if (mShadowVbo) glDeleteBuffers(1, &mShadowVbo);
     if (mShadowVao) glDeleteVertexArrays(1, &mShadowVao);
     if (mInstanceVbo) glDeleteBuffers(1, &mInstanceVbo);
@@ -383,12 +491,19 @@ void SceneRenderer::shutdown()
     if (mMsaaFbo) glDeleteFramebuffers(1, &mMsaaFbo);
     if (mColorTex) glDeleteTextures(1, &mColorTex);
     if (mFbo) glDeleteFramebuffers(1, &mFbo);
+    if (mPickDepthRbo) glDeleteRenderbuffers(1, &mPickDepthRbo);
+    if (mPickIdTex) glDeleteTextures(1, &mPickIdTex);
+    if (mPickFbo) glDeleteFramebuffers(1, &mPickFbo);
 
     mGridVbo = mGridVao = mRoadVbo = mRoadVao = 0;
+    mOdrSurfaceEbo = mOdrSurfaceVbo = mOdrSurfaceVao = 0;
+    mOdrMarkEbo = mOdrMarkVbo = mOdrMarkVao = 0;
+    mOdrSurfaceIndexCount = mOdrMarkIndexCount = 0;
     mShadowVbo = mShadowVao = 0;
     mInstanceVbo = mVehicleEbo = mVehicleVbo = mVehicleVao = 0;
     mMsaaDepthRbo = mMsaaColorRbo = mMsaaFbo = 0;
     mColorTex = mFbo = 0;
+    mPickDepthRbo = mPickIdTex = mPickFbo = 0;
 }
 
 bool SceneRenderer::initShaders(std::string& outError)
@@ -403,6 +518,11 @@ bool SceneRenderer::initShaders(std::string& outError)
         outError = "RoadShader: " + outError;
         return false;
     }
+    if (!mOdrRoadShader.compileFromSource(kOdrRoadVertexSrc, kOdrRoadFragmentSrc, outError))
+    {
+        outError = "OdrRoadShader: " + outError;
+        return false;
+    }
     if (!mShadowShader.compileFromSource(kShadowVertexSrc, kShadowFragmentSrc, outError))
     {
         outError = "ShadowShader: " + outError;
@@ -411,6 +531,11 @@ bool SceneRenderer::initShaders(std::string& outError)
     if (!mVehicleShader.compileFromSource(kVehicleVertexSrc, kVehicleFragmentSrc, outError))
     {
         outError = "VehicleShader: " + outError;
+        return false;
+    }
+    if (!mPickShader.compileFromSource(kPickVertexSrc, kPickFragmentSrc, outError))
+    {
+        outError = "PickShader: " + outError;
         return false;
     }
     return true;
@@ -546,6 +671,57 @@ void SceneRenderer::initShadowMesh()
     glVertexArrayAttribBinding(mShadowVao, 4, 1);
 }
 
+void SceneRenderer::uploadRoadMesh(const RoadMeshData& meshData)
+{
+    auto uploadSubMesh = [](const std::vector<RoadMeshVertex>& verts,
+                            const std::vector<std::uint32_t>& indices,
+                            GLuint& vao,
+                            GLuint& vbo,
+                            GLuint& ebo,
+                            GLsizei& outIndexCount)
+    {
+        if (ebo) glDeleteBuffers(1, &ebo);
+        if (vbo) glDeleteBuffers(1, &vbo);
+        if (vao) glDeleteVertexArrays(1, &vao);
+        vao = vbo = ebo = 0;
+        outIndexCount = 0;
+
+        if (verts.empty() || indices.empty())
+        {
+            return;
+        }
+
+        glCreateVertexArrays(1, &vao);
+        glCreateBuffers(1, &vbo);
+        glCreateBuffers(1, &ebo);
+
+        glNamedBufferStorage(vbo, static_cast<GLsizeiptr>(verts.size() * sizeof(RoadMeshVertex)), verts.data(), 0);
+        glNamedBufferStorage(ebo, static_cast<GLsizeiptr>(indices.size() * sizeof(std::uint32_t)), indices.data(), 0);
+
+        glVertexArrayVertexBuffer(vao, 0, vbo, 0, sizeof(RoadMeshVertex));
+        glVertexArrayElementBuffer(vao, ebo);
+
+        glEnableVertexArrayAttrib(vao, 0);
+        glVertexArrayAttribFormat(vao, 0, 3, GL_FLOAT, GL_FALSE, offsetof(RoadMeshVertex, posX));
+        glVertexArrayAttribBinding(vao, 0, 0);
+
+        glEnableVertexArrayAttrib(vao, 1);
+        glVertexArrayAttribFormat(vao, 1, 3, GL_FLOAT, GL_FALSE, offsetof(RoadMeshVertex, normX));
+        glVertexArrayAttribBinding(vao, 1, 0);
+
+        glEnableVertexArrayAttrib(vao, 2);
+        glVertexArrayAttribFormat(vao, 2, 2, GL_FLOAT, GL_FALSE, offsetof(RoadMeshVertex, sCoord));
+        glVertexArrayAttribBinding(vao, 2, 0);
+
+        outIndexCount = static_cast<GLsizei>(indices.size());
+    };
+
+    uploadSubMesh(meshData.surfaceVerts, meshData.surfaceIndices,
+                  mOdrSurfaceVao, mOdrSurfaceVbo, mOdrSurfaceEbo, mOdrSurfaceIndexCount);
+    uploadSubMesh(meshData.markingVerts, meshData.markingIndices,
+                  mOdrMarkVao, mOdrMarkVbo, mOdrMarkEbo, mOdrMarkIndexCount);
+}
+
 void SceneRenderer::recreateFramebuffer(int width, int height)
 {
     mWidth = std::max(width, 64);
@@ -556,6 +732,9 @@ void SceneRenderer::recreateFramebuffer(int width, int height)
     if (mMsaaFbo) glDeleteFramebuffers(1, &mMsaaFbo);
     if (mColorTex) glDeleteTextures(1, &mColorTex);
     if (mFbo) glDeleteFramebuffers(1, &mFbo);
+    if (mPickDepthRbo) glDeleteRenderbuffers(1, &mPickDepthRbo);
+    if (mPickIdTex) glDeleteTextures(1, &mPickIdTex);
+    if (mPickFbo) glDeleteFramebuffers(1, &mPickFbo);
 
     // 1. 多重采样离屏渲染 FBO (4x MSAA)
     glCreateFramebuffers(1, &mMsaaFbo);
@@ -578,6 +757,20 @@ void SceneRenderer::recreateFramebuffer(int width, int height)
     glTextureParameteri(mColorTex, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
     glNamedFramebufferTexture(mFbo, GL_COLOR_ATTACHMENT0, mColorTex, 0);
+
+    // 3. GPU Color-ID 离屏拾取 FBO (GL_R32UI 32 位整型纹理)
+    glCreateFramebuffers(1, &mPickFbo);
+
+    glCreateTextures(GL_TEXTURE_2D, 1, &mPickIdTex);
+    glTextureStorage2D(mPickIdTex, 1, GL_R32UI, mWidth, mHeight);
+    glTextureParameteri(mPickIdTex, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTextureParameteri(mPickIdTex, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    glCreateRenderbuffers(1, &mPickDepthRbo);
+    glNamedRenderbufferStorage(mPickDepthRbo, GL_DEPTH_COMPONENT24, mWidth, mHeight);
+
+    glNamedFramebufferTexture(mPickFbo, GL_COLOR_ATTACHMENT0, mPickIdTex, 0);
+    glNamedFramebufferRenderbuffer(mPickFbo, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, mPickDepthRbo);
 }
 
 void SceneRenderer::resize(int width, int height)
@@ -588,7 +781,9 @@ void SceneRenderer::resize(int width, int height)
     }
 }
 
-void SceneRenderer::renderSnapshot(const SimuSnapshot& snapshot, const OrbitCamera& camera)
+void SceneRenderer::renderSnapshot(const SimuSnapshot& snapshot,
+                                   const OrbitCamera& camera,
+                                   std::uint64_t selectedVehicleId)
 {
     glBindFramebuffer(GL_FRAMEBUFFER, mMsaaFbo);
     glViewport(0, 0, mWidth, mHeight);
@@ -613,12 +808,32 @@ void SceneRenderer::renderSnapshot(const SimuSnapshot& snapshot, const OrbitCame
     glBindVertexArray(mGridVao);
     glDrawArrays(GL_TRIANGLES, 0, 6);
 
-    // 2. 绘制 4 车道沥青路面与柔白标线
-    mRoadShader.bind();
-    mRoadShader.setMat4("uViewProj", viewProj);
-    mRoadShader.setVec3("uCameraPos", camPos);
-    glBindVertexArray(mRoadVao);
-    glDrawArrays(GL_TRIANGLES, 0, 6);
+    // 2. 绘制沥青路面与标线：若已加载 OpenDRIVE 路网则渲染动态弯道网格，否则回退默认直道
+    if (mOdrSurfaceIndexCount > 0)
+    {
+        mOdrRoadShader.bind();
+        mOdrRoadShader.setMat4("uViewProj", viewProj);
+        mOdrRoadShader.setVec3("uCameraPos", camPos);
+
+        mOdrRoadShader.setFloat("uIsMarking", 0.0f);
+        glBindVertexArray(mOdrSurfaceVao);
+        glDrawElements(GL_TRIANGLES, mOdrSurfaceIndexCount, GL_UNSIGNED_INT, nullptr);
+
+        if (mOdrMarkIndexCount > 0)
+        {
+            mOdrRoadShader.setFloat("uIsMarking", 1.0f);
+            glBindVertexArray(mOdrMarkVao);
+            glDrawElements(GL_TRIANGLES, mOdrMarkIndexCount, GL_UNSIGNED_INT, nullptr);
+        }
+    }
+    else
+    {
+        mRoadShader.bind();
+        mRoadShader.setMat4("uViewProj", viewProj);
+        mRoadShader.setVec3("uCameraPos", camPos);
+        glBindVertexArray(mRoadVao);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+    }
 
     // 3. 拼装并上传本帧车辆实例数据 (单次上传同时供接触阴影与立体车模共享)
     const auto& v = snapshot.vehicles;
@@ -630,6 +845,11 @@ void SceneRenderer::renderSnapshot(const SimuSnapshot& snapshot, const OrbitCame
         mlInstanceUpload.resize(count);
         for (std::size_t i = 0; i < count; ++i)
         {
+            std::uint8_t flags = v.signalFlags[i];
+            if (selectedVehicleId != 0 && v.vehiIds[i] == selectedVehicleId)
+            {
+                flags |= 0x10; // bit4: GPU 拾取选中高亮
+            }
             mlInstanceUpload[i] = VehicleInstanceGpu{
                 v.posX[i],
                 v.posY[i],
@@ -638,7 +858,7 @@ void SceneRenderer::renderSnapshot(const SimuSnapshot& snapshot, const OrbitCame
                 v.length[i],
                 v.width[i],
                 v.height[i],
-                static_cast<float>(v.signalFlags[i])
+                static_cast<float>(flags)
             };
         }
 
@@ -688,6 +908,55 @@ void SceneRenderer::renderSnapshot(const SimuSnapshot& snapshot, const OrbitCame
                            GL_COLOR_BUFFER_BIT, GL_NEAREST);
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+std::uint64_t SceneRenderer::pickVehicleAtPixel(const SimuSnapshot& snapshot,
+                                                const OrbitCamera& camera,
+                                                int pixelX,
+                                                int pixelY)
+{
+    const std::size_t count = snapshot.vehicles.getCount();
+    if (count == 0 || pixelX < 0 || pixelY < 0 || pixelX >= mWidth || pixelY >= mHeight)
+    {
+        return 0;
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, mPickFbo);
+    glViewport(0, 0, mWidth, mHeight);
+    glDisable(GL_MULTISAMPLE);
+    glDisable(GL_BLEND);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+
+    const GLuint clearId = 0;
+    glClearBufferuiv(GL_COLOR, 0, &clearId);
+    const float clearDepth = 1.0f;
+    glClearBufferfv(GL_DEPTH, 0, &clearDepth);
+
+    const float aspect = static_cast<float>(mWidth) / static_cast<float>(mHeight);
+    const glm::mat4 viewProj = camera.getProjectionMatrix(aspect) * camera.getViewMatrix();
+
+    mPickShader.bind();
+    mPickShader.setMat4("uViewProj", viewProj);
+    glBindVertexArray(mVehicleVao);
+    glDrawElementsInstanced(GL_TRIANGLES,
+                            mVehicleIndexCount,
+                            GL_UNSIGNED_INT,
+                            nullptr,
+                            static_cast<GLsizei>(count));
+
+    GLuint pickedIdPlusOne = 0;
+    const int glY = mHeight - 1 - pixelY;
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(pixelX, glY, 1, 1, GL_RED_INTEGER, GL_UNSIGNED_INT, &pickedIdPlusOne);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    if (pickedIdPlusOne == 0 || pickedIdPlusOne > count)
+    {
+        return 0;
+    }
+    return snapshot.vehicles.vehiIds[pickedIdPlusOne - 1];
 }
 
 bool SceneRenderer::captureToPng(const std::string& filePath) const
