@@ -6,6 +6,7 @@
  *    自动输出 3 个标准验收机位 PNG 供 scripts/measure_frame.py 校验
  ***********************************************************************/
 
+#include "OpenScenarioExporter.h"
 #include "OrbitCamera.h"
 #include "SceneRenderer.h"
 #include "SimuEngine.h"
@@ -294,6 +295,7 @@ int main(int argc, char** argv)
     bool bFollowEgo = true;
     bool bLaneChangeEnabled = true;
     std::uint64_t selectedVehicleId = 0;
+    std::string exportStatusMsg;
 
     while (!glfwWindowShouldClose(pWindow))
     {
@@ -379,6 +381,28 @@ int main(int argc, char** argv)
             simuEngine.enqueueCommand(ofs::SimuCommand{
                 ofs::SimuCommandType::TriggerCutIn, 1, 0, 0.0f, 0.0f, 0.0f, false, 0
             });
+        }
+
+        if (ImGui::Button("Export OpenSCENARIO (.xosc)", ImVec2(-1.0f, 26.0f)))
+        {
+            ofs::OpenScenarioExportOptions opts{};
+            opts.xodrFilePath = simuEngine.getRoadNetwork().isLoaded()
+                                    ? simuEngine.getRoadNetwork().getLoadedPath()
+                                    : "assets/maps/curved_highway.xodr";
+            std::string err;
+            const std::string outXosc = "exports/openflowsim_scene.xosc";
+            if (ofs::OpenScenarioExporter::exportSnapshotToXosc(snap, outXosc, opts, err))
+            {
+                exportStatusMsg = "Exported: " + outXosc;
+            }
+            else
+            {
+                exportStatusMsg = "Export failed: " + err;
+            }
+        }
+        if (!exportStatusMsg.empty())
+        {
+            ImGui::TextWrapped("%s", exportStatusMsg.c_str());
         }
 
         if (ImGui::Button("Reset Curved Highway Traffic", ImVec2(-1.0f, 26.0f)))

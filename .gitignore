@@ -23,3 +23,5 @@ CMakeUserPresets.json
 # 临时数据与日志
 *.log
 *.xosc.tmp
+imgui.ini
+exports/

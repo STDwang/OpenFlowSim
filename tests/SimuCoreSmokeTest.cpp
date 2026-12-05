@@ -3,11 +3,15 @@
  * 验证：命令队列原子消费、双缓冲快照、空间哈希索引、IDM 跟驰防碰撞与确定性回放
  ***********************************************************************/
 
+#include "EsminiBridge.h"
+#include "OpenScenarioExporter.h"
 #include "SimuEngine.h"
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <string>
 
 #define OFS_CHECK(cond, msg)                                                                                           \
     do                                                                                                                 \
@@ -200,6 +204,64 @@ int main()
         }
         OFS_CHECK(changedLane, "高速后车受慢车阻挡且旁道空闲时应触发 MOBIL 自动换道");
         std::cout << "[PASS] MOBIL 多车道自动换道与零穿模测试通过\n";
+    }
+
+    // 6. M3 回归测试：ASAM OpenSCENARIO (.xosc) 导出 + EsminiBridge 闭环同步验证
+    {
+        SimuEngine engine(0.02);
+        engine.enqueueCommand(SimuCommand{SimuCommandType::SpawnVehicle, 1, -2, 100.0f, -7.0f, 15.0f, true, 0});
+        engine.enqueueCommand(SimuCommand{SimuCommandType::SpawnVehicle, 1, -1, 118.0f, -3.5f, 12.0f, false, 0});
+        engine.enqueueCommand(SimuCommand{SimuCommandType::SpawnVehicle, 1, -3, 130.0f, -10.5f, 13.5f, false, 0});
+
+        EsminiBridge bridge;
+        const std::string logPath = "build/test_outputs/esmini_sync_test.jsonl";
+        OFS_CHECK(bridge.connect("jsonl://" + logPath), "EsminiBridge JSONL 连接失败");
+        engine.setSimBridge(&bridge);
+
+        for (int step = 0; step < 10; ++step)
+        {
+            engine.stepOnce();
+        }
+        engine.setSimBridge(nullptr);
+        bridge.disconnect();
+
+        OFS_CHECK(bridge.getSyncedFrameCount() == 10, "EsminiBridge 同步帧数异常");
+        OFS_CHECK(std::filesystem::exists(logPath) && std::filesystem::file_size(logPath) > 100, "JSONL 联调日志未生成");
+
+        const std::string xoscPath = "build/test_outputs/test_cutin.xosc";
+        OpenScenarioExportOptions opts{};
+        opts.xodrFilePath = "assets/maps/curved_highway.xodr";
+        std::string exportErr;
+        OFS_CHECK(OpenScenarioExporter::exportSnapshotToXosc(engine.getLatestSnapshot(), xoscPath, opts, exportErr),
+                  "OpenSCENARIO (.xosc) 导出失败");
+
+        std::ifstream ifs(xoscPath);
+        std::string xmlContent((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        OFS_CHECK(xmlContent.find("<OpenSCENARIO>") != std::string::npos, "导出的 .xosc 缺少根节点");
+        OFS_CHECK(xmlContent.find("CutInLaneChange") != std::string::npos, "导出的 .xosc 缺少 Cut-in 事件节点");
+        std::cout << "[PASS] OpenSCENARIO (.xosc) 导出与 EsminiBridge 闭环同步测试通过\n";
+    }
+
+    // 7. M3 性能阶梯压测：5,000 车与 10,000 车平均单步耗时 (50Hz 预算 = 20.0 ms)
+    for (int vehicleCount : {5000, 10000})
+    {
+        SimuEngine benchEngine(0.02);
+        for (int i = 0; i < vehicleCount; ++i)
+        {
+            const int lane = -(i % 4 + 1);
+            const float s = static_cast<float>((i / 4) * 33);
+            benchEngine.enqueueCommand(SimuCommand{SimuCommandType::SpawnVehicle, 1, lane, s, static_cast<float>(lane * 3.5f), 13.5f, false, 0});
+        }
+        double totalMs = 0.0;
+        constexpr int kSteps = 20;
+        for (int step = 0; step < kSteps; ++step)
+        {
+            benchEngine.stepOnce();
+            totalMs += benchEngine.getLatestSnapshot().runInfo.lastStepCostMs;
+        }
+        const double avgMs = totalMs / kSteps;
+        OFS_CHECK(avgMs < 20.0, "高密度车流压测超过 50Hz 单步 20ms 预算");
+        std::cout << "[BENCH] " << vehicleCount << " 车平均单步耗时: " << avgMs << " ms (50Hz 预算: 20.0 ms)\n";
     }
 
     return 0;
