@@ -101,8 +101,17 @@ bool RoadNetwork::hasDrivingLane(std::int32_t roadId, std::int32_t laneId, float
         return laneId <= -1 && laneId >= -4;
     }
 
+    if (pRoad->s_to_lanesection.empty())
+    {
+        return false;
+    }
     const double clampedS = std::clamp(static_cast<double>(s), 0.0, std::max(0.0, pRoad->length - 1e-3));
-    const odr::LaneSection ls = pRoad->get_lanesection(clampedS);
+    auto lsIt = pRoad->s_to_lanesection.upper_bound(clampedS);
+    if (lsIt != pRoad->s_to_lanesection.begin())
+    {
+        --lsIt;
+    }
+    const odr::LaneSection& ls = lsIt->second;
     auto it = ls.id_to_lane.find(laneId);
     if (it == ls.id_to_lane.end())
     {
@@ -120,7 +129,7 @@ bool RoadNetwork::evalLanePose(std::int32_t roadId,
     const odr::Road* pRoad = findRoad(roadId);
     if (pRoad == nullptr)
     {
-        // 无 .xodr 时回退到直道坐标系 (lane -1..-4 中心位于 y = -1.75, -5.25, ... 或 -3.5 * laneId)
+        // 无 .xodr 时回退到直道坐标系 (lane -1..-4 中心位于 y = -3.5 * laneId)
         outPose.posX = s;
         outPose.posY = static_cast<float>(laneId) * 3.5f + lateralOffset;
         outPose.posZ = 0.0f;
@@ -129,8 +138,18 @@ bool RoadNetwork::evalLanePose(std::int32_t roadId,
         return true;
     }
 
+    if (pRoad->s_to_lanesection.empty())
+    {
+        return false;
+    }
     const double clampedS = std::clamp(static_cast<double>(s), 0.0, std::max(0.0, pRoad->length - 1e-3));
-    const odr::LaneSection ls = pRoad->get_lanesection(clampedS);
+    // 直接按 const 引用查 s_to_lanesection，避免 libOpenDRIVE::get_lanesection() 按值深拷贝整张车道表
+    auto lsIt = pRoad->s_to_lanesection.upper_bound(clampedS);
+    if (lsIt != pRoad->s_to_lanesection.begin())
+    {
+        --lsIt;
+    }
+    const odr::LaneSection& ls = lsIt->second;
     auto it = ls.id_to_lane.find(laneId);
     if (it == ls.id_to_lane.end())
     {

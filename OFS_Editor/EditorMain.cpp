@@ -728,16 +728,35 @@ int main(int argc, char** argv)
                 ImGui::TextWrapped("%s", ofs::tr(uiLang, ofs::i18n::kClickHint));
             }
 
-            if (ImPlot::BeginPlot(ofs::tr(uiLang, ofs::i18n::kPlotSpeedTitle), ImVec2(-1.0f, 130.0f)))
+            // 智能自适应图表布局：
+            // 1. 当面板足够宽 (>= 560px，例如拖到底部宽屏停靠) 时自动左右并排展示；
+            // 2. 否则竖向均分面板全部剩余高度（带 [155px, 320px] 舒适区间），不再写死扁平高度；
+            // 3. 隐藏冗余图例与 X 轴标题，把垂直空间最大化留给曲线本身。
+            const ImVec2 plotAvail = ImGui::GetContentRegionAvail();
+            const float itemSpacingX = ImGui::GetStyle().ItemSpacing.x;
+            const float itemSpacingY = ImGui::GetStyle().ItemSpacing.y;
+            const bool sideBySide = (plotAvail.x >= 560.0f);
+            const float plotW = sideBySide ? std::max(220.0f, (plotAvail.x - itemSpacingX) * 0.5f) : -1.0f;
+            const float plotH = sideBySide
+                                    ? std::clamp(plotAvail.y - 4.0f, 165.0f, 360.0f)
+                                    : std::clamp((plotAvail.y - itemSpacingY - 4.0f) * 0.5f, 155.0f, 320.0f);
+
+            const ImPlotFlags plotFlags = ImPlotFlags_NoLegend | ImPlotFlags_NoMenus;
+            if (ImPlot::BeginPlot(ofs::tr(uiLang, ofs::i18n::kPlotSpeedTitle), ImVec2(plotW, plotH), plotFlags))
             {
-                ImPlot::SetupAxes("Frame", "m/s", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+                ImPlot::SetupAxes(nullptr, "m/s", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
                 ImPlot::PlotLine("v", selectedSpeedHistory.data(), static_cast<int>(selectedSpeedHistory.size()));
                 ImPlot::EndPlot();
             }
 
-            if (ImPlot::BeginPlot(ofs::tr(uiLang, ofs::i18n::kPlotCostTitle), ImVec2(-1.0f, 120.0f)))
+            if (sideBySide)
             {
-                ImPlot::SetupAxes("Frame", "ms", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+                ImGui::SameLine();
+            }
+
+            if (ImPlot::BeginPlot(ofs::tr(uiLang, ofs::i18n::kPlotCostTitle), ImVec2(plotW, plotH), plotFlags))
+            {
+                ImPlot::SetupAxes(nullptr, "ms", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
                 ImPlot::PlotLine("ms", stepCostHistory.data(), static_cast<int>(stepCostHistory.size()));
                 ImPlot::EndPlot();
             }
