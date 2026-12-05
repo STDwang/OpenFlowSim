@@ -15,6 +15,7 @@
 #include <glad/gl.h>
 #include <GLFW/glfw3.h>
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
 #include <implot.h>
@@ -306,6 +307,8 @@ int main(int argc, char** argv)
     ImPlot::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+    // 强制仅允许拖拽标题栏移动窗口，彻底杜绝在 3D 视口旋转相机时误拽飞窗口
+    io.ConfigWindowsMoveFromTitleBarOnly = true;
     applyDarkIndustrialTheme();
     loadUiFonts(io);
 
@@ -599,16 +602,49 @@ int main(int argc, char** argv)
             ImGui::PopStyleVar(2);
         }
 
-        // ── 3. 主工作区（左控制台 + 右 3D 视口） ──
+        // ── 3. 中间正式 DockSpace 工作区（扣掉顶部菜单/工具栏与底部状态栏，支持分割线调节与标题栏自由停靠） ──
         const float workTop = mainVp->Pos.y + menuBarHeight + kToolbarHeight;
         const float workHeight = std::max(120.0f, mainVp->Size.y - menuBarHeight - kToolbarHeight - kStatusBarHeight);
-        constexpr float kLeftPanelWidth = 340.0f;
-        const ImGuiCond layoutCond = bRequestResetLayout ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
+        const ImVec2 dockHostSize(mainVp->Size.x, workHeight);
+
+        {
+            ImGui::SetNextWindowPos(ImVec2(mainVp->Pos.x, workTop));
+            ImGui::SetNextWindowSize(dockHostSize);
+            ImGui::SetNextWindowViewport(mainVp->ID);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+            const ImGuiWindowFlags hostFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
+                                               ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                                               ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus |
+                                               ImGuiWindowFlags_NoDocking;
+            ImGui::Begin("##MainDockHost", nullptr, hostFlags);
+            ImGui::PopStyleVar(3);
+
+            const ImGuiID dockspaceId = ImGui::GetID("OpenFlowSimMainDockSpace");
+            ImGui::DockSpace(dockspaceId, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_None);
+
+            // 首次启动或用户点击「重置默认窗口布局」时，通过 DockBuilder 自动左右停靠分屏
+            if (bRequestResetLayout || ImGui::DockBuilderGetNode(dockspaceId) == nullptr)
+            {
+                ImGui::DockBuilderRemoveNode(dockspaceId);
+                ImGui::DockBuilderAddNode(dockspaceId, ImGuiDockNodeFlags_DockSpace);
+                ImGui::DockBuilderSetNodeSize(dockspaceId, dockHostSize);
+
+                ImGuiID dockLeftId = 0;
+                ImGuiID dockRightId = 0;
+                ImGui::DockBuilderSplitNode(dockspaceId, ImGuiDir_Left, 0.235f, &dockLeftId, &dockRightId);
+
+                ImGui::DockBuilderDockWindow(ofs::tr(uiLang, ofs::i18n::kPanelControl), dockLeftId);
+                ImGui::DockBuilderDockWindow(ofs::tr(uiLang, ofs::i18n::kPanelViewport), dockRightId);
+                ImGui::DockBuilderFinish(dockspaceId);
+                bRequestResetLayout = false;
+            }
+            ImGui::End();
+        }
 
         if (bShowControlPanel)
         {
-            ImGui::SetNextWindowPos(ImVec2(mainVp->Pos.x, workTop), layoutCond);
-            ImGui::SetNextWindowSize(ImVec2(kLeftPanelWidth, workHeight), layoutCond);
             ImGui::Begin(ofs::tr(uiLang, ofs::i18n::kPanelControl), &bShowControlPanel);
             ImGui::Text("%s: %s",
                         ofs::tr(uiLang, ofs::i18n::kMapLabel),
@@ -710,10 +746,6 @@ int main(int argc, char** argv)
 
         if (bShowViewportPanel)
         {
-            const float vpLeft = bShowControlPanel ? (mainVp->Pos.x + kLeftPanelWidth) : mainVp->Pos.x;
-            const float vpWidth = std::max(320.0f, mainVp->Size.x - (bShowControlPanel ? kLeftPanelWidth : 0.0f));
-            ImGui::SetNextWindowPos(ImVec2(vpLeft, workTop), layoutCond);
-            ImGui::SetNextWindowSize(ImVec2(vpWidth, workHeight), layoutCond);
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
             ImGui::Begin(ofs::tr(uiLang, ofs::i18n::kPanelViewport), &bShowViewportPanel);
             const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -764,7 +796,6 @@ int main(int argc, char** argv)
             ImGui::End();
             ImGui::PopStyleVar();
         }
-        bRequestResetLayout = false;
 
         // ── 4. 底部工业状态栏 ──
         {
