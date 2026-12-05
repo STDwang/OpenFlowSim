@@ -36,6 +36,7 @@ flowchart TD
 - 编码与命名规范：[docs/CODING_STYLE.md](docs/CODING_STYLE.md)
 - 视觉美学规格卡（LOCKED）：[docs/VISUAL_STYLE_SPEC.md](docs/VISUAL_STYLE_SPEC.md)
 - 自动化验收机制：[docs/VERIFICATION_GATE.md](docs/VERIFICATION_GATE.md)
+- 开发路线图与开源复用边界：[docs/DEV_ROADMAP.md](docs/DEV_ROADMAP.md)
 - 架构决策记录（ADR）：
   - [ADR-001：为什么用无锁双缓冲快照替代全局互斥锁](docs/adr/001-double-buffer-sync.md)
   - [ADR-002：为什么用 SoA 布局存储车辆状态](docs/adr/002-soa-vehicle-storage.md)
