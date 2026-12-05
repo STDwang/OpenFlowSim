@@ -6,6 +6,7 @@
  *    自动输出 3 个标准验收机位 PNG 供 scripts/measure_frame.py 校验
  ***********************************************************************/
 
+#include "EditorI18n.h"
 #include "OpenScenarioExporter.h"
 #include "OrbitCamera.h"
 #include "SceneRenderer.h"
@@ -132,6 +133,31 @@ void applyDarkIndustrialTheme()
     style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.000f, 0.650f, 0.820f, 1.00f);
     style.Colors[ImGuiCol_ButtonActive] = ImVec4(0.000f, 0.824f, 1.000f, 1.00f);
     style.Colors[ImGuiCol_Header] = ImVec4(0.140f, 0.185f, 0.245f, 0.80f);
+    style.Colors[ImGuiCol_MenuBarBg] = ImVec4(0.075f, 0.098f, 0.130f, 1.00f);
+}
+
+// 加载系统高清中文字体（微软雅黑优先），确保中英文切换清晰锐利无方块乱码
+void loadUiFonts(ImGuiIO& io)
+{
+    const std::array<const char*, 4> fontCandidates = {
+        "C:/Windows/Fonts/msyh.ttc",
+        "C:/Windows/Fonts/msyh.ttf",
+        "C:/Windows/Fonts/simhei.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
+    };
+    for (const char* path : fontCandidates)
+    {
+        if (std::filesystem::exists(path))
+        {
+            ImFont* pFont = io.Fonts->AddFontFromFileTTF(path, 16.5f, nullptr, io.Fonts->GetGlyphRangesChineseFull());
+            if (pFont != nullptr)
+            {
+                io.FontDefault = pFont;
+                return;
+            }
+        }
+    }
+    io.Fonts->AddFontDefault();
 }
 
 // 查找 Ego 自车坐标，用于居中对齐 3D 验收机位
@@ -281,6 +307,7 @@ int main(int argc, char** argv)
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     applyDarkIndustrialTheme();
+    loadUiFonts(io);
 
     ImGui_ImplGlfw_InitForOpenGL(pWindow, true);
     ImGui_ImplOpenGL3_Init("#version 450");
@@ -294,8 +321,42 @@ int main(int argc, char** argv)
     selectedSpeedHistory.reserve(240);
     bool bFollowEgo = true;
     bool bLaneChangeEnabled = true;
+    bool bShowControlPanel = true;
+    bool bShowViewportPanel = true;
+    bool bRequestResetLayout = true;
+    bool bOpenAboutModal = false;
+    ofs::UiLanguage uiLang = ofs::UiLanguage::ZhCN; // 默认简体中文，可在「设置 -> 界面语言」随时切换英文
     std::uint64_t selectedVehicleId = 0;
     std::string exportStatusMsg;
+
+    auto doExportXosc = [&](const ofs::SimuSnapshot& snap)
+    {
+        ofs::OpenScenarioExportOptions opts{};
+        opts.xodrFilePath = simuEngine.getRoadNetwork().isLoaded()
+                                ? simuEngine.getRoadNetwork().getLoadedPath()
+                                : "assets/maps/curved_highway.xodr";
+        std::string err;
+        const std::string outXosc = "exports/openflowsim_scene.xosc";
+        if (ofs::OpenScenarioExporter::exportSnapshotToXosc(snap, outXosc, opts, err))
+        {
+            exportStatusMsg = std::string(ofs::tr(uiLang, ofs::i18n::kExportOk)) + outXosc;
+        }
+        else
+        {
+            exportStatusMsg = std::string(ofs::tr(uiLang, ofs::i18n::kExportFail)) + err;
+        }
+    };
+
+    auto doResetTraffic = [&](int count)
+    {
+        seedDeterministicTraffic(simuEngine, count);
+        selectedVehicleId = 0;
+        selectedSpeedHistory.clear();
+        if (!simuEngine.isRunning())
+        {
+            simuEngine.stepOnce();
+        }
+    };
 
     while (!glfwWindowShouldClose(pWindow))
     {
@@ -340,179 +401,409 @@ int main(int argc, char** argv)
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
 
-        // 全屏 DockSpace
+        // 快捷键：空格键启停仿真
+        if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Space, false))
+        {
+            if (simuEngine.isRunning()) simuEngine.stopSimu();
+            else simuEngine.startSimu();
+        }
+
+        // ── 1. 顶部主菜单栏 (文件 / 仿真 / 视图 / 设置[中英文切换] / 帮助) ──
+        float menuBarHeight = 0.0f;
+        if (ImGui::BeginMainMenuBar())
+        {
+            menuBarHeight = ImGui::GetWindowHeight();
+
+            if (ImGui::BeginMenu(ofs::tr(uiLang, ofs::i18n::kMenuFile)))
+            {
+                if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kReloadMap), nullptr, false, !xodrPath.empty()))
+                {
+                    simuEngine.stopSimu();
+                    std::string mapErr;
+                    if (simuEngine.loadRoadNetwork(xodrPath, mapErr))
+                    {
+                        renderer.uploadRoadMesh(simuEngine.getRoadNetwork().buildRenderMesh(0.25));
+                        doResetTraffic(400);
+                    }
+                }
+                if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kExportXosc), "Ctrl+E"))
+                {
+                    doExportXosc(snap);
+                }
+                ImGui::Separator();
+                if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kExitApp), "Alt+F4"))
+                {
+                    glfwSetWindowShouldClose(pWindow, GLFW_TRUE);
+                }
+                ImGui::EndMenu();
+            }
+
+            if (ImGui::BeginMenu(ofs::tr(uiLang, ofs::i18n::kMenuSimu)))
+            {
+                if (!simuEngine.isRunning())
+                {
+                    if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kStartSimu), "Space"))
+                    {
+                        simuEngine.startSimu();
+                    }
+                    if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kStepOnce)))
+                    {
+                        simuEngine.stepOnce();
+                    }
+                }
+                else
+                {
+                    if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kPauseSimu), "Space"))
+                    {
+                        simuEngine.stopSimu();
+                    }
+                }
+                ImGui::Separator();
+                if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kTriggerCutIn)))
+                {
+                    simuEngine.enqueueCommand(ofs::SimuCommand{
+                        ofs::SimuCommandType::TriggerCutIn, 1, 0, 0.0f, 0.0f, 0.0f, false, 0
+                    });
+                }
+                if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kMobilToggle), nullptr, &bLaneChangeEnabled))
+                {
+                    simuEngine.setLaneChangeEnabled(bLaneChangeEnabled);
+                }
+                ImGui::Separator();
+                if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kReset400)))
+                {
+                    doResetTraffic(400);
+                }
+                if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kReset1000)))
+                {
+                    doResetTraffic(1000);
+                }
+                ImGui::EndMenu();
+            }
+
+            if (ImGui::BeginMenu(ofs::tr(uiLang, ofs::i18n::kMenuView)))
+            {
+                ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kShowControl), nullptr, &bShowControlPanel);
+                ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kShowViewport), nullptr, &bShowViewportPanel);
+                ImGui::Separator();
+                ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kFollowEgo), nullptr, &bFollowEgo);
+                if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kCamTopDown)))
+                {
+                    camera.applyPreset(ofs::CameraPreset::TopDown, findEgoFocus(snap));
+                }
+                if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kCamHero)))
+                {
+                    camera.applyPreset(ofs::CameraPreset::HeroChase, findEgoFocus(snap));
+                }
+                if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kCamStreet)))
+                {
+                    camera.applyPreset(ofs::CameraPreset::StreetDetail, findEgoFocus(snap));
+                }
+                ImGui::Separator();
+                if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kResetLayout)))
+                {
+                    bShowControlPanel = true;
+                    bShowViewportPanel = true;
+                    bRequestResetLayout = true;
+                }
+                ImGui::EndMenu();
+            }
+
+            if (ImGui::BeginMenu(ofs::tr(uiLang, ofs::i18n::kMenuSettings)))
+            {
+                if (ImGui::BeginMenu(ofs::tr(uiLang, ofs::i18n::kMenuLanguage)))
+                {
+                    if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kLangZh), nullptr, uiLang == ofs::UiLanguage::ZhCN))
+                    {
+                        uiLang = ofs::UiLanguage::ZhCN;
+                    }
+                    if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kLangEn), nullptr, uiLang == ofs::UiLanguage::EnUS))
+                    {
+                        uiLang = ofs::UiLanguage::EnUS;
+                    }
+                    ImGui::EndMenu();
+                }
+                ImGui::EndMenu();
+            }
+
+            if (ImGui::BeginMenu(ofs::tr(uiLang, ofs::i18n::kMenuHelp)))
+            {
+                if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kAboutMenu)))
+                {
+                    bOpenAboutModal = true;
+                }
+                ImGui::EndMenu();
+            }
+
+            ImGui::EndMainMenuBar();
+        }
+
         const ImGuiViewport* mainVp = ImGui::GetMainViewport();
-        ImGui::DockSpaceOverViewport(0, mainVp);
+        constexpr float kToolbarHeight = 36.0f;
+        constexpr float kStatusBarHeight = 24.0f;
 
-        // 首次启动时设定合理的左右分屏默认布局（右侧 3D 视口占比 > 75%，彻底杜绝 32x32 折叠消失）
-        constexpr float kLeftPanelWidth = 340.0f;
-        ImGui::SetNextWindowPos(mainVp->WorkPos, ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowSize(ImVec2(kLeftPanelWidth, mainVp->WorkSize.y), ImGuiCond_FirstUseEver);
-
-        // 左侧控制面板
-        ImGui::Begin("Simulation Control");
-        ImGui::Text("Map: %s", simuEngine.getRoadNetwork().isLoaded() ? "OpenDRIVE (.xodr)" : "Default Straight");
-        ImGui::Text("Vehicles: %zu", snap.runInfo.vehiCountRunning);
-        ImGui::Text("Simu Time: %.2f s (Step %llu)", snap.runInfo.simuTimeSec, static_cast<unsigned long long>(snap.runInfo.stepIndex));
-        ImGui::Text("Step Cost: %.3f ms (50Hz Budget: 20.0 ms)", snap.runInfo.lastStepCostMs);
-        ImGui::Separator();
-
-        if (!simuEngine.isRunning())
+        // ── 2. 顶部快捷工具栏 ──
         {
-            if (ImGui::Button("Start 50Hz Simu", ImVec2(-1.0f, 30.0f)))
+            ImGui::SetNextWindowPos(ImVec2(mainVp->Pos.x, mainVp->Pos.y + menuBarHeight));
+            ImGui::SetNextWindowSize(ImVec2(mainVp->Size.x, kToolbarHeight));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 5.0f));
+            const ImGuiWindowFlags barFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                              ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+                                              ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking;
+            ImGui::Begin("##MainToolbar", nullptr, barFlags);
+            if (!simuEngine.isRunning())
             {
-                simuEngine.startSimu();
-            }
-            if (ImGui::Button("Step Once (+0.02s)", ImVec2(-1.0f, 26.0f)))
-            {
-                simuEngine.stepOnce();
-            }
-        }
-        else
-        {
-            if (ImGui::Button("Pause Simu", ImVec2(-1.0f, 30.0f)))
-            {
-                simuEngine.stopSimu();
-            }
-        }
-
-        if (ImGui::Button("Trigger Cut-in Ahead of Ego", ImVec2(-1.0f, 26.0f)))
-        {
-            simuEngine.enqueueCommand(ofs::SimuCommand{
-                ofs::SimuCommandType::TriggerCutIn, 1, 0, 0.0f, 0.0f, 0.0f, false, 0
-            });
-        }
-
-        if (ImGui::Button("Export OpenSCENARIO (.xosc)", ImVec2(-1.0f, 26.0f)))
-        {
-            ofs::OpenScenarioExportOptions opts{};
-            opts.xodrFilePath = simuEngine.getRoadNetwork().isLoaded()
-                                    ? simuEngine.getRoadNetwork().getLoadedPath()
-                                    : "assets/maps/curved_highway.xodr";
-            std::string err;
-            const std::string outXosc = "exports/openflowsim_scene.xosc";
-            if (ofs::OpenScenarioExporter::exportSnapshotToXosc(snap, outXosc, opts, err))
-            {
-                exportStatusMsg = "Exported: " + outXosc;
+                if (ImGui::Button(ofs::tr(uiLang, ofs::i18n::kToolbarPlay))) simuEngine.startSimu();
+                ImGui::SameLine();
+                if (ImGui::Button(ofs::tr(uiLang, ofs::i18n::kToolbarStep))) simuEngine.stepOnce();
             }
             else
             {
-                exportStatusMsg = "Export failed: " + err;
+                if (ImGui::Button(ofs::tr(uiLang, ofs::i18n::kToolbarPause))) simuEngine.stopSimu();
             }
-        }
-        if (!exportStatusMsg.empty())
-        {
-            ImGui::TextWrapped("%s", exportStatusMsg.c_str());
+            ImGui::SameLine();
+            ImGui::TextDisabled("|");
+            ImGui::SameLine();
+            if (ImGui::Button(ofs::tr(uiLang, ofs::i18n::kToolbarCutIn)))
+            {
+                simuEngine.enqueueCommand(ofs::SimuCommand{
+                    ofs::SimuCommandType::TriggerCutIn, 1, 0, 0.0f, 0.0f, 0.0f, false, 0
+                });
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(ofs::tr(uiLang, ofs::i18n::kToolbarExport)))
+            {
+                doExportXosc(snap);
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("|");
+            ImGui::SameLine();
+            if (ImGui::Button(ofs::tr(uiLang, ofs::i18n::kCamShortTop)))
+                camera.applyPreset(ofs::CameraPreset::TopDown, findEgoFocus(snap));
+            ImGui::SameLine();
+            if (ImGui::Button(ofs::tr(uiLang, ofs::i18n::kCamShortHero)))
+                camera.applyPreset(ofs::CameraPreset::HeroChase, findEgoFocus(snap));
+            ImGui::SameLine();
+            if (ImGui::Button(ofs::tr(uiLang, ofs::i18n::kCamShortStreet)))
+                camera.applyPreset(ofs::CameraPreset::StreetDetail, findEgoFocus(snap));
+
+            // 右侧快捷语言切换按钮
+            const float rightBtnWidth = 96.0f;
+            ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f, mainVp->Size.x - rightBtnWidth - 10.0f));
+            if (ImGui::Button(uiLang == ofs::UiLanguage::ZhCN ? "中文 / EN" : "EN / 中文", ImVec2(rightBtnWidth, 0.0f)))
+            {
+                uiLang = (uiLang == ofs::UiLanguage::ZhCN) ? ofs::UiLanguage::EnUS : ofs::UiLanguage::ZhCN;
+            }
+            ImGui::End();
+            ImGui::PopStyleVar(2);
         }
 
-        if (ImGui::Button("Reset Curved Highway Traffic", ImVec2(-1.0f, 26.0f)))
+        // ── 3. 主工作区（左控制台 + 右 3D 视口） ──
+        const float workTop = mainVp->Pos.y + menuBarHeight + kToolbarHeight;
+        const float workHeight = std::max(120.0f, mainVp->Size.y - menuBarHeight - kToolbarHeight - kStatusBarHeight);
+        constexpr float kLeftPanelWidth = 340.0f;
+        const ImGuiCond layoutCond = bRequestResetLayout ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
+
+        if (bShowControlPanel)
         {
-            seedDeterministicTraffic(simuEngine, 400);
-            selectedVehicleId = 0;
-            selectedSpeedHistory.clear();
+            ImGui::SetNextWindowPos(ImVec2(mainVp->Pos.x, workTop), layoutCond);
+            ImGui::SetNextWindowSize(ImVec2(kLeftPanelWidth, workHeight), layoutCond);
+            ImGui::Begin(ofs::tr(uiLang, ofs::i18n::kPanelControl), &bShowControlPanel);
+            ImGui::Text("%s: %s",
+                        ofs::tr(uiLang, ofs::i18n::kMapLabel),
+                        simuEngine.getRoadNetwork().isLoaded() ? ofs::tr(uiLang, ofs::i18n::kMapOdr)
+                                                               : ofs::tr(uiLang, ofs::i18n::kMapStraight));
+            ImGui::Text("%s: %zu", ofs::tr(uiLang, ofs::i18n::kVehiclesLabel), snap.runInfo.vehiCountRunning);
+            ImGui::Text("%s: %.2f s (%s %llu)",
+                        ofs::tr(uiLang, ofs::i18n::kSimuTimeLabel),
+                        snap.runInfo.simuTimeSec,
+                        ofs::tr(uiLang, ofs::i18n::kStepLabel),
+                        static_cast<unsigned long long>(snap.runInfo.stepIndex));
+            ImGui::Text("%s: %.3f ms (%s)",
+                        ofs::tr(uiLang, ofs::i18n::kStepCostLabel),
+                        snap.runInfo.lastStepCostMs,
+                        ofs::tr(uiLang, ofs::i18n::kBudgetLabel));
+            ImGui::Separator();
+
             if (!simuEngine.isRunning())
             {
-                simuEngine.stepOnce();
-            }
-        }
-
-        if (ImGui::Checkbox("MOBIL Auto Lane-Change", &bLaneChangeEnabled))
-        {
-            simuEngine.setLaneChangeEnabled(bLaneChangeEnabled);
-        }
-
-        ImGui::Separator();
-        ImGui::Checkbox("Follow Ego Vehicle", &bFollowEgo);
-        if (ImGui::Button("Cam: TopDown")) camera.applyPreset(ofs::CameraPreset::TopDown, findEgoFocus(snap));
-        ImGui::SameLine();
-        if (ImGui::Button("Cam: Hero")) camera.applyPreset(ofs::CameraPreset::HeroChase, findEgoFocus(snap));
-        ImGui::SameLine();
-        if (ImGui::Button("Cam: Street")) camera.applyPreset(ofs::CameraPreset::StreetDetail, findEgoFocus(snap));
-
-        ImGui::Separator();
-        if (trackedIdx < snap.vehicles.getCount())
-        {
-            ImGui::Text("Inspected Vehicle #%llu (Lane %d)",
-                        static_cast<unsigned long long>(snap.vehicles.vehiIds[trackedIdx]),
-                        snap.vehicles.laneIds[trackedIdx]);
-            ImGui::Text("s=%.1f m | v=%.2f m/s | a=%.2f m/s2",
-                        snap.vehicles.laneS[trackedIdx],
-                        snap.vehicles.speed[trackedIdx],
-                        snap.vehicles.accel[trackedIdx]);
-        }
-        else
-        {
-            ImGui::Text("Click any vehicle in 3D Viewport to inspect");
-        }
-
-        if (ImPlot::BeginPlot("Vehicle Speed (m/s)", ImVec2(-1.0f, 130.0f)))
-        {
-            ImPlot::SetupAxes("Frame", "m/s", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
-            ImPlot::PlotLine("Speed", selectedSpeedHistory.data(), static_cast<int>(selectedSpeedHistory.size()));
-            ImPlot::EndPlot();
-        }
-
-        if (ImPlot::BeginPlot("Simu Step Cost (ms)", ImVec2(-1.0f, 120.0f)))
-        {
-            ImPlot::SetupAxes("Frame", "ms", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
-            ImPlot::PlotLine("Step ms", stepCostHistory.data(), static_cast<int>(stepCostHistory.size()));
-            ImPlot::EndPlot();
-        }
-        ImGui::End();
-
-        // 主 3D 视口 (默认铺满右侧 > 75% 区域)
-        ImGui::SetNextWindowPos(ImVec2(mainVp->WorkPos.x + kLeftPanelWidth, mainVp->WorkPos.y), ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowSize(ImVec2(std::max(320.0f, mainVp->WorkSize.x - kLeftPanelWidth), mainVp->WorkSize.y),
-                                 ImGuiCond_FirstUseEver);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-        ImGui::Begin("3D Viewport (OpenGL 4.5 Core)");
-        const ImVec2 avail = ImGui::GetContentRegionAvail();
-        if (avail.x > 64.0f && avail.y > 64.0f)
-        {
-            const ImVec2 imageOrigin = ImGui::GetCursorScreenPos();
-            renderer.resize(static_cast<int>(avail.x), static_cast<int>(avail.y));
-            renderer.renderSnapshot(snap, camera, selectedVehicleId);
-
-            // 鼠标在 3D 视口内交互控制相机与 GPU Color-ID 拾取
-            if (ImGui::IsWindowHovered())
-            {
-                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+                if (ImGui::Button(ofs::tr(uiLang, ofs::i18n::kStartSimu), ImVec2(-1.0f, 30.0f)))
                 {
-                    const ImVec2 mousePos = ImGui::GetMousePos();
-                    const int px = static_cast<int>(mousePos.x - imageOrigin.x);
-                    const int py = static_cast<int>(mousePos.y - imageOrigin.y);
-                    const std::uint64_t picked = renderer.pickVehicleAtPixel(snap, camera, px, py);
-                    if (picked != 0)
+                    simuEngine.startSimu();
+                }
+                if (ImGui::Button(ofs::tr(uiLang, ofs::i18n::kStepOnce), ImVec2(-1.0f, 26.0f)))
+                {
+                    simuEngine.stepOnce();
+                }
+            }
+            else
+            {
+                if (ImGui::Button(ofs::tr(uiLang, ofs::i18n::kPauseSimu), ImVec2(-1.0f, 30.0f)))
+                {
+                    simuEngine.stopSimu();
+                }
+            }
+
+            if (ImGui::Button(ofs::tr(uiLang, ofs::i18n::kTriggerCutIn), ImVec2(-1.0f, 26.0f)))
+            {
+                simuEngine.enqueueCommand(ofs::SimuCommand{
+                    ofs::SimuCommandType::TriggerCutIn, 1, 0, 0.0f, 0.0f, 0.0f, false, 0
+                });
+            }
+
+            if (ImGui::Button(ofs::tr(uiLang, ofs::i18n::kExportXosc), ImVec2(-1.0f, 26.0f)))
+            {
+                doExportXosc(snap);
+            }
+            if (!exportStatusMsg.empty())
+            {
+                ImGui::TextWrapped("%s", exportStatusMsg.c_str());
+            }
+
+            if (ImGui::Button(ofs::tr(uiLang, ofs::i18n::kReset400), ImVec2(-1.0f, 26.0f)))
+            {
+                doResetTraffic(400);
+            }
+
+            if (ImGui::Checkbox(ofs::tr(uiLang, ofs::i18n::kMobilToggle), &bLaneChangeEnabled))
+            {
+                simuEngine.setLaneChangeEnabled(bLaneChangeEnabled);
+            }
+
+            ImGui::Separator();
+            ImGui::Checkbox(ofs::tr(uiLang, ofs::i18n::kFollowEgo), &bFollowEgo);
+
+            ImGui::Separator();
+            if (trackedIdx < snap.vehicles.getCount())
+            {
+                ImGui::Text("%s #%llu (%s %d)",
+                            ofs::tr(uiLang, ofs::i18n::kInspectedVeh),
+                            static_cast<unsigned long long>(snap.vehicles.vehiIds[trackedIdx]),
+                            ofs::tr(uiLang, ofs::i18n::kLaneLabel),
+                            snap.vehicles.laneIds[trackedIdx]);
+                ImGui::Text("s=%.1f m | v=%.2f m/s | a=%.2f m/s2",
+                            snap.vehicles.laneS[trackedIdx],
+                            snap.vehicles.speed[trackedIdx],
+                            snap.vehicles.accel[trackedIdx]);
+            }
+            else
+            {
+                ImGui::TextWrapped("%s", ofs::tr(uiLang, ofs::i18n::kClickHint));
+            }
+
+            if (ImPlot::BeginPlot(ofs::tr(uiLang, ofs::i18n::kPlotSpeedTitle), ImVec2(-1.0f, 130.0f)))
+            {
+                ImPlot::SetupAxes("Frame", "m/s", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+                ImPlot::PlotLine("v", selectedSpeedHistory.data(), static_cast<int>(selectedSpeedHistory.size()));
+                ImPlot::EndPlot();
+            }
+
+            if (ImPlot::BeginPlot(ofs::tr(uiLang, ofs::i18n::kPlotCostTitle), ImVec2(-1.0f, 120.0f)))
+            {
+                ImPlot::SetupAxes("Frame", "ms", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+                ImPlot::PlotLine("ms", stepCostHistory.data(), static_cast<int>(stepCostHistory.size()));
+                ImPlot::EndPlot();
+            }
+            ImGui::End();
+        }
+
+        if (bShowViewportPanel)
+        {
+            const float vpLeft = bShowControlPanel ? (mainVp->Pos.x + kLeftPanelWidth) : mainVp->Pos.x;
+            const float vpWidth = std::max(320.0f, mainVp->Size.x - (bShowControlPanel ? kLeftPanelWidth : 0.0f));
+            ImGui::SetNextWindowPos(ImVec2(vpLeft, workTop), layoutCond);
+            ImGui::SetNextWindowSize(ImVec2(vpWidth, workHeight), layoutCond);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+            ImGui::Begin(ofs::tr(uiLang, ofs::i18n::kPanelViewport), &bShowViewportPanel);
+            const ImVec2 avail = ImGui::GetContentRegionAvail();
+            if (avail.x > 64.0f && avail.y > 64.0f)
+            {
+                const ImVec2 imageOrigin = ImGui::GetCursorScreenPos();
+                renderer.resize(static_cast<int>(avail.x), static_cast<int>(avail.y));
+                renderer.renderSnapshot(snap, camera, selectedVehicleId);
+
+                // 鼠标在 3D 视口内交互控制相机与 GPU Color-ID 拾取
+                if (ImGui::IsWindowHovered())
+                {
+                    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
                     {
-                        selectedVehicleId = picked;
-                        selectedSpeedHistory.clear();
+                        const ImVec2 mousePos = ImGui::GetMousePos();
+                        const int px = static_cast<int>(mousePos.x - imageOrigin.x);
+                        const int py = static_cast<int>(mousePos.y - imageOrigin.y);
+                        const std::uint64_t picked = renderer.pickVehicleAtPixel(snap, camera, px, py);
+                        if (picked != 0)
+                        {
+                            selectedVehicleId = picked;
+                            selectedSpeedHistory.clear();
+                        }
+                    }
+                    if (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 4.0f))
+                    {
+                        const ImVec2 delta = ImGui::GetIO().MouseDelta;
+                        camera.rotate(-delta.x * 0.006f, delta.y * 0.006f);
+                    }
+                    if (ImGui::IsMouseDragging(ImGuiMouseButton_Right))
+                    {
+                        bFollowEgo = false;
+                        const ImVec2 delta = ImGui::GetIO().MouseDelta;
+                        camera.pan(-delta.x, delta.y);
+                    }
+                    if (io.MouseWheel != 0.0f)
+                    {
+                        camera.zoom(io.MouseWheel > 0.0f ? 0.88f : 1.12f);
                     }
                 }
-                if (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 4.0f))
-                {
-                    const ImVec2 delta = ImGui::GetIO().MouseDelta;
-                    camera.rotate(-delta.x * 0.006f, delta.y * 0.006f);
-                }
-                if (ImGui::IsMouseDragging(ImGuiMouseButton_Right))
-                {
-                    bFollowEgo = false;
-                    const ImVec2 delta = ImGui::GetIO().MouseDelta;
-                    camera.pan(-delta.x, delta.y);
-                }
-                if (io.MouseWheel != 0.0f)
-                {
-                    camera.zoom(io.MouseWheel > 0.0f ? 0.88f : 1.12f);
-                }
-            }
 
-            // OpenGL 纹理 V 轴翻转贴到 ImGui::Image
-            ImGui::Image(static_cast<ImTextureID>(static_cast<std::uintptr_t>(renderer.getColorTextureId())),
-                         avail,
-                         ImVec2(0.0f, 1.0f),
-                         ImVec2(1.0f, 0.0f));
+                // OpenGL 纹理 V 轴翻转贴到 ImGui::Image
+                ImGui::Image(static_cast<ImTextureID>(static_cast<std::uintptr_t>(renderer.getColorTextureId())),
+                             avail,
+                             ImVec2(0.0f, 1.0f),
+                             ImVec2(1.0f, 0.0f));
+            }
+            ImGui::End();
+            ImGui::PopStyleVar();
         }
-        ImGui::End();
-        ImGui::PopStyleVar();
+        bRequestResetLayout = false;
+
+        // ── 4. 底部工业状态栏 ──
+        {
+            ImGui::SetNextWindowPos(ImVec2(mainVp->Pos.x, mainVp->Pos.y + mainVp->Size.y - kStatusBarHeight));
+            ImGui::SetNextWindowSize(ImVec2(mainVp->Size.x, kStatusBarHeight));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 3.0f));
+            const ImGuiWindowFlags statusFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+                                                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking;
+            ImGui::Begin("##StatusBar", nullptr, statusFlags);
+            ImGui::Text("OpenFlowSim  |  %s: %s  |  %s: %zu  |  %.2f s  |  %.3f ms/step  |  OpenGL 4.5 Core (4x MSAA)  |  %s",
+                        ofs::tr(uiLang, ofs::i18n::kMapLabel),
+                        simuEngine.getRoadNetwork().isLoaded() ? "OpenDRIVE" : "Straight",
+                        ofs::tr(uiLang, ofs::i18n::kVehiclesLabel),
+                        snap.runInfo.vehiCountRunning,
+                        snap.runInfo.simuTimeSec,
+                        snap.runInfo.lastStepCostMs,
+                        uiLang == ofs::UiLanguage::ZhCN ? "简体中文" : "English");
+            ImGui::End();
+            ImGui::PopStyleVar(2);
+        }
+
+        // ── 5. 关于弹窗 ──
+        if (bOpenAboutModal)
+        {
+            ImGui::OpenPopup(ofs::tr(uiLang, ofs::i18n::kAboutTitle));
+            bOpenAboutModal = false;
+        }
+        if (ImGui::BeginPopupModal(ofs::tr(uiLang, ofs::i18n::kAboutTitle), nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        {
+            ImGui::TextWrapped("%s", ofs::tr(uiLang, ofs::i18n::kAboutBody));
+            ImGui::Separator();
+            if (ImGui::Button(ofs::tr(uiLang, ofs::i18n::kCloseBtn), ImVec2(120.0f, 0.0f)))
+            {
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
 
         ImGui::Render();
         int displayW = 0;

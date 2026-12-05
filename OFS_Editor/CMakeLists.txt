@@ -1,4 +1,5 @@
 add_executable(OFS_Editor
+    EditorI18n.h
     EditorMain.cpp
 )
 
