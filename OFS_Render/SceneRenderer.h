@@ -1,0 +1,103 @@
+/***********************************************************************
+ * 现代 OpenGL 4.5 核心 3D 场景渲染器 (SceneRenderer)
+ * 严格遵循 docs/VISUAL_STYLE_SPEC.md (Tesla FSD / Foxglove 暗黑工业风)：
+ * 1. 无限程序化抗锯齿网格地面 + 远景雾效淡出
+ * 2. 4 车道沥青路面与柔白虚实标线
+ * 3. GPU Instanced Rendering 单次 Draw Call 渲染千级立体车辆 + 接触阴影
+ * 4. Ego 自车冰青色高亮 + 急刹尾灯红橙自发光
+ * 5. 离屏 FBO 渲染支持 ImGui::Image 零拷贝嵌入与 --capture 确定性 PNG 抓帧
+ ***********************************************************************/
+
+#pragma once
+
+#include "GlShaderProgram.h"
+#include "OrbitCamera.h"
+#include "SimuTypes.h"
+#include <glad/gl.h>
+#include <string>
+#include <vector>
+
+namespace ofs
+{
+
+// 供 GPU Instancing 上传的紧凑单车实例结构 (32 字节对齐)
+struct VehicleInstanceGpu
+{
+    float posX;
+    float posY;
+    float posZ;
+    float headingRad;
+    float length;
+    float width;
+    float height;
+    float flagsEncoded; // 按位编码: bit0 刹车灯, bit3 Ego 自车
+};
+
+class SceneRenderer
+{
+public:
+    SceneRenderer() = default;
+    ~SceneRenderer();
+
+    SceneRenderer(const SceneRenderer&) = delete;
+    SceneRenderer& operator=(const SceneRenderer&) = delete;
+
+    // 初始化所有 GPU 资源、Shader 与离屏 FBO (需在有效 OpenGL 4.5 上下文中调用)
+    bool init(int width, int height, std::string& outError);
+
+    // 释放所有 GPU 资源
+    void shutdown();
+
+    // 调整离屏 FBO 分辨率
+    void resize(int width, int height);
+
+    // 将当前仿真快照渲染至离屏 FBO
+    void renderSnapshot(const SimuSnapshot& snapshot, const OrbitCamera& camera);
+
+    // 将当前离屏 FBO 内容导出为无损 PNG (用于 Gate B --capture 确定性验收)
+    bool captureToPng(const std::string& filePath) const;
+
+    // 获取离屏颜色纹理 ID，供 Dear ImGui 视口直接展示
+    GLuint getColorTextureId() const;
+    int getWidth() const;
+    int getHeight() const;
+    std::size_t getLastDrawVehicleCount() const;
+
+private:
+    bool initShaders(std::string& outError);
+    void initGridAndRoadMeshes();
+    void initVehicleMesh();
+    void recreateFramebuffer(int width, int height);
+
+    // 离屏 FBO 与附件
+    GLuint mFbo = 0;
+    GLuint mColorTex = 0;
+    GLuint mDepthRbo = 0;
+    int mWidth = 1280;
+    int mHeight = 720;
+
+    // 三个核心着色器程序
+    GlShaderProgram mGridShader;
+    GlShaderProgram mRoadShader;
+    GlShaderProgram mVehicleShader;
+
+    // 地面网格与路面 VAO/VBO
+    GLuint mGridVao = 0;
+    GLuint mGridVbo = 0;
+    GLuint mRoadVao = 0;
+    GLuint mRoadVbo = 0;
+
+    // 立体车辆基础几何与实例缓冲 (Instanced Rendering)
+    GLuint mVehicleVao = 0;
+    GLuint mVehicleVbo = 0;
+    GLuint mVehicleEbo = 0;
+    GLuint mInstanceVbo = 0;
+    GLsizei mVehicleIndexCount = 0;
+    std::size_t mInstanceCapacity = 0;
+    std::size_t mLastDrawVehicleCount = 0;
+
+    // CPU 侧复用实例拼装缓冲，避免每帧重复分配
+    std::vector<VehicleInstanceGpu> mlInstanceUpload;
+};
+
+} // namespace ofs

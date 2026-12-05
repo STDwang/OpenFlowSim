@@ -190,7 +190,7 @@ void SimuEngine::processPendingCommands()
             mVehicles.length.push_back(4.5f);
             mVehicles.width.push_back(1.9f);
             mVehicles.height.push_back(1.5f);
-            mVehicles.signalFlags.push_back(0);
+            mVehicles.signalFlags.push_back(cmd.isEgo ? static_cast<std::uint8_t>(0x08) : static_cast<std::uint8_t>(0));
         }
     }
 }

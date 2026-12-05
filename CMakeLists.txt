@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.24)
 project(OpenFlowSim
     VERSION 0.1.0
     DESCRIPTION "Autonomous Driving 3D Interactive Traffic Flow Simulator & Co-Simulation Bridge"
-    LANGUAGES CXX
+    LANGUAGES C CXX
 )
 
 # 强制 C++20，关闭编译器私有扩展
@@ -43,6 +43,7 @@ add_subdirectory(OFS_Bridge)
 
 # L4: 现代 OpenGL 4.5 渲染与 3D 编辑器 (按需开启，确保核心内核永远可无头编译)
 if(OFS_BUILD_EDITOR)
+    include(cmake/Dependencies.cmake)
     add_subdirectory(OFS_Render)
     add_subdirectory(OFS_Editor)
 endif()

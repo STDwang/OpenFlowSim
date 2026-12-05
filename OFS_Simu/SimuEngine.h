@@ -37,6 +37,7 @@ struct SimuCommand
     float posX = 0.0f;
     float posY = 0.0f;
     float speed = 10.0f;
+    bool isEgo = false;
 };
 
 class SimuEngine

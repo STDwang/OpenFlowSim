@@ -38,6 +38,17 @@
         "OFS_BUILD_EDITOR": "ON",
         "OFS_BUILD_TESTS": "ON"
       }
+    },
+    {
+      "name": "windows-editor-release",
+      "displayName": "Windows Full Editor Release (OpenGL 4.5 + ImGui)",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/editor-release",
+      "cacheVariables": {
+        "OFS_BUILD_EDITOR": "ON",
+        "OFS_BUILD_TESTS": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -49,6 +60,11 @@
     {
       "name": "build-headless-release",
       "configurePreset": "windows-headless-release",
+      "configuration": "Release"
+    },
+    {
+      "name": "build-editor-release",
+      "configurePreset": "windows-editor-release",
       "configuration": "Release"
     }
   ]
