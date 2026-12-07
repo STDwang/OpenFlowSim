@@ -17,6 +17,7 @@
 #include "SpatialHashGrid.h"
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -60,7 +61,7 @@ public:
     void setDriverModel(std::unique_ptr<IDriverModel> pDriverModel);
 
     // 绑定自动驾驶联合仿真桥接器（非拥有指针，由外部生命周期管理）
-    void setSimBridge(ISimBridge* pBridge);
+    bool setSimBridge(ISimBridge* pBridge);
 
     // 加载 ASAM OpenDRIVE (.xodr) 真实路网（需在仿真未运行或重置前调用）
     bool loadRoadNetwork(const std::string& xodrPath, std::string& outError);
@@ -98,6 +99,7 @@ public:
 
     // 查询仿真线程是否运行中
     bool isRunning() const;
+    bool isBridgeFaulted() const;
 
 private:
     // 后台仿真主循环
@@ -125,6 +127,7 @@ private:
 
     // 仿真线程运行标志与加速倍数（原子变量支持运行期无锁调节）
     std::atomic<bool> mbRunning{false};
+    std::atomic<bool> mbBridgeFaulted{false};
     std::atomic<double> mTimeScale{1.0};
     // 独立仿真工作线程
     std::thread mSimuThread;
@@ -157,6 +160,7 @@ private:
     // 当前激活的驾驶行为模型
     std::unique_ptr<IDriverModel> mpDriverModel;
     // 可选外部智驾桥接器
+    std::mutex mBridgeMutex;
     ISimBridge* mpSimBridge = nullptr;
 
     // 外部控制命令队列与本帧消费缓冲

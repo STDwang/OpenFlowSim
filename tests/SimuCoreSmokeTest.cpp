@@ -7,12 +7,14 @@
 #include "OpenScenarioExporter.h"
 #include "OpenScenarioLoader.h"
 #include "SimuEngine.h"
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <thread>
 
 #define OFS_CHECK(cond, msg)                                                                                           \
     do                                                                                                                 \
@@ -23,6 +25,39 @@
             std::exit(1);                                                                                              \
         }                                                                                                              \
     } while (false)
+
+namespace
+{
+
+class FailOnSecondSyncBridge final : public ofs::ISimBridge
+{
+public:
+    const char* getBridgeName() const override { return "FailOnSecondSyncBridge"; }
+    bool connect(const std::string&) override { return true; }
+    void disconnect() override {}
+
+    bool syncStep(const ofs::SimuSnapshot&, ofs::EgoVehicleState&) override
+    {
+        ++mCalls;
+        if (mCalls == 2)
+        {
+            mLastError = "mock bridge timeout";
+            return false;
+        }
+        ++mSyncedFrames;
+        return true;
+    }
+
+    std::string getLastError() const override { return mLastError; }
+    std::uint64_t getSyncedFrameCount() const override { return mSyncedFrames; }
+
+private:
+    std::uint64_t mCalls = 0;
+    std::uint64_t mSyncedFrames = 0;
+    std::string mLastError;
+};
+
+}
 
 int main()
 {
@@ -243,7 +278,7 @@ int main()
         engine.setSimBridge(nullptr);
         bridge.disconnect();
 
-        OFS_CHECK(bridge.getSyncedFrameCount() == 10, "EsminiBridge 同步帧数异常");
+        OFS_CHECK(bridge.getSyncedFrameCount() == 11, "EsminiBridge 应统计连接握手帧与 10 个仿真步");
         OFS_CHECK(std::filesystem::exists(logPath) && std::filesystem::file_size(logPath) > 100, "JSONL 联调日志未生成");
 
         const std::string xoscPath = "build/test_outputs/test_cutin.xosc";
@@ -312,6 +347,47 @@ int main()
         std::cout << "[PASS] OpenSCENARIO (.xosc) 加载执行 + e6mini.xodr + TTC 安全评测通过 "
                   << "(minTTC=" << snap.safety.minTtcSec << "s, minGap=" << snap.safety.minLeadGapM
                   << "m, maxDecel=" << snap.safety.maxDecelMps2 << "m/s2)\n";
+    }
+
+    // 桥接同步失败必须 fail-closed；显式解除桥接后才能恢复，且异常退出线程可被正常 join。
+    {
+        SimuEngine engine(0.02);
+        engine.enqueueCommand(SimuCommand{SimuCommandType::SpawnVehicle, 1, -1, 0.0f, -3.5f, 10.0f, true, 0});
+        engine.stepOnce();
+        FailOnSecondSyncBridge bridge;
+        OFS_CHECK(engine.setSimBridge(&bridge), "stopped engine should accept a bridge");
+        OFS_CHECK(!engine.isBridgeFaulted(), "bridge attach handshake should succeed");
+
+        engine.startSimu();
+        for (int attempt = 0; attempt < 1000 && engine.isRunning(); ++attempt)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        OFS_CHECK(!engine.isRunning(), "bridge failure should stop the simulation thread");
+        OFS_CHECK(engine.isBridgeFaulted(), "bridge failure state should remain latched");
+        OFS_CHECK(engine.getLatestSnapshot().bridge.state == SimBridgeState::Faulted,
+                  "published bridge status should report the fault");
+        OFS_CHECK(engine.getLatestSnapshot().bridge.lastError == "mock bridge timeout",
+                  "published bridge status should expose the failure reason");
+        const std::uint64_t failedStep = engine.getLatestSnapshot().runInfo.stepIndex;
+        engine.stepOnce();
+        OFS_CHECK(engine.getLatestSnapshot().runInfo.stepIndex == failedStep,
+                  "faulted engine must not advance through a manual step");
+
+        engine.stopSimu();
+        OFS_CHECK(engine.setSimBridge(nullptr), "explicit bridge removal should clear the fault");
+        OFS_CHECK(!engine.isBridgeFaulted(), "explicit bridge removal should allow recovery");
+        engine.stepOnce();
+        OFS_CHECK(engine.getLatestSnapshot().runInfo.stepIndex == failedStep + 1,
+                  "simulation should resume after explicitly switching away from the bridge");
+
+        const std::uint64_t beforeRestart = engine.getLatestSnapshot().runInfo.stepIndex;
+        engine.startSimu();
+        std::this_thread::sleep_for(std::chrono::milliseconds(45));
+        engine.stopSimu();
+        OFS_CHECK(engine.getLatestSnapshot().runInfo.stepIndex > beforeRestart,
+                  "simulation thread should be restartable after fault recovery");
+        std::cout << "[PASS] Co-Sim fail-closed pause and explicit recovery test passed\n";
     }
 
     return 0;

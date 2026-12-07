@@ -26,9 +26,15 @@ std::uint64_t EsminiBridge::getSyncedFrameCount() const
     return mSyncedFrames;
 }
 
+std::string EsminiBridge::getLastError() const
+{
+    return mLastError;
+}
+
 bool EsminiBridge::connect(const std::string& endpoint)
 {
     disconnect();
+    mLastError.clear();
     mSyncedFrames = 0;
     mbXoscExported = false;
 
@@ -47,6 +53,7 @@ bool EsminiBridge::connect(const std::string& endpoint)
         mStream.open(mEndpointTarget, std::ios::out | std::ios::trunc);
         if (!mStream.is_open())
         {
+            mLastError = "无法打开 JSONL 桥接输出文件: " + mEndpointTarget;
             return false;
         }
         mMode = Mode::JsonlStream;
@@ -56,10 +63,16 @@ bool EsminiBridge::connect(const std::string& endpoint)
     if (endpoint.rfind(kXoscPrefix, 0) == 0)
     {
         mEndpointTarget = endpoint.substr(kXoscPrefix.size());
+        if (mEndpointTarget.empty())
+        {
+            mLastError = "XOSC 导出路径不能为空";
+            return false;
+        }
         mMode = Mode::XoscExport;
         return true;
     }
 
+    mLastError = "不支持的 esmini 桥接地址，期望 jsonl://<path> 或 xosc://<path>";
     return false;
 }
 
@@ -79,6 +92,7 @@ bool EsminiBridge::syncStep(const SimuSnapshot& snapshot, EgoVehicleState& outEg
     outEgoState = EgoVehicleState{};
     if (mMode == Mode::Disconnected)
     {
+        mLastError = "esmini 桥接器未连接";
         return false;
     }
 
@@ -113,6 +127,7 @@ bool EsminiBridge::syncStep(const SimuSnapshot& snapshot, EgoVehicleState& outEg
             std::string err;
             if (!OpenScenarioExporter::exportSnapshotToXosc(snapshot, mEndpointTarget, opts, err))
             {
+                mLastError = err.empty() ? "导出 OpenSCENARIO 文件失败" : err;
                 return false;
             }
             mbXoscExported = true;
@@ -133,10 +148,16 @@ bool EsminiBridge::syncStep(const SimuSnapshot& snapshot, EgoVehicleState& outEg
                 << ",\"egoHdg\":" << outEgoState.headingRad
                 << ",\"egoSpeed\":" << outEgoState.speed
                 << "}\n";
+        if (!mStream.good())
+        {
+            mLastError = "写入 JSONL 桥接输出失败: " + mEndpointTarget;
+            return false;
+        }
         ++mSyncedFrames;
-        return mStream.good();
+        return true;
     }
 
+    mLastError = "esmini 桥接器处于无效状态";
     return false;
 }
 

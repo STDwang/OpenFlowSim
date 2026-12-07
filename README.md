@@ -6,7 +6,7 @@
 
 - **无头确定性内核（Headless Core）**：`OFS_Core` / `OFS_RoadNet` / `OFS_Simu` 零 GUI 依赖，可在 Windows/Linux 无头运行与 CI 回归测试；包含 SoA 车辆状态池、IDM 跟驰 + MOBIL 多车道自动换道、按车道纵向排序的不限距前车拓扑查询、Jacobi 双状态步进、2D `SpatialHashGrid` 空间索引、`CommandQueue`（含 Cut-in 加塞命令）与无锁三缓冲快照（`TripleBuffer`）。
 - **ASAM OpenDRIVE (`.xodr`) 路网层**：集成 Apache-2.0 开源库 `pageldev/libOpenDRIVE 0.5.0`，支持解析标准 `.xodr` 直线/圆弧/缓和曲线路网、Frenet `(roadId, laneId, s, t)` ↔ 3D `(x, y, z, headingRad)` 精确映射与 3D 路面/标线三角网格提取，内置 4 车道 S 弯样例路网 [assets/maps/curved_highway.xodr](assets/maps/curved_highway.xodr)。
-- **ASAM OpenSCENARIO (`.xosc`) 导出与联合仿真桥接（`OFS_Bridge`）**：基于 MIT 协议 `pugixml` 将当前帧 Ego 自车、周边背景车流与 Cut-in 加塞 Storyboard 导出为标准 `.xosc` 文件；实现 `EsminiBridge`（继承 `ISimBridge`），支持 `xosc://` 场景导出与 `jsonl://` 闭环帧同步流。
+- **ASAM OpenSCENARIO (`.xosc`) 与联合仿真桥接（`OFS_Bridge`）**：基于 MIT 协议 `pugixml` 导出标准 `.xosc`；`EsminiBridge` 支持 `xosc://` 场景导出与 `jsonl://` 状态流，`TcpSimBridge` 提供有界 TCP JSON-Lines 闭环，并在超时、断连或协议错误时锁存故障、暂停仿真，禁止静默切回 IDM。
 - **无头场景回归运行器（`OFS_ScenarioRunner`）**：固定步长运行现有 OpenSCENARIO 支持子集，输出版本化 `run.json` 与逐步 Ego `ego_trace.csv`；安全结论仅在显式 criteria 下评估，区分 `PASS` / `FAIL` / `INCONCLUSIVE` / `UNASSESSED`。
 - **OpenGL 4.5 Core DSA 渲染与交互编辑器**：基于 `GLFW + GLAD (GL 4.5 Core) + GLM + Dear ImGui (Docking) + ImPlot`，支持动态 OpenDRIVE 弯道路面与标线渲染、单 Draw Call GPU Instancing 渲染立体车辆、4x MSAA 离屏 FBO、屏幕空间导数 `fwidth` 无限抗锯齿网格、解析柔和接触阴影、**GPU Color-ID (`GL_R32UI`) 鼠标拾取选中车辆**、选中车辆 `ImPlot` 实时车速波形、一键触发 Cut-in 加塞与一键导出 `.xosc`。
 - **物理 + 视觉自动化验收闭环**：内置 `--capture <dir>` 无交互确定性离屏抓帧模式，配合 `OFS_SmokeTests`（7 项全量回归 + 1k/5k/10k 车压测）、`scripts/measure_frame.py`（量化门禁，含 Alpha=255 断言）和 `scripts/ab_sheet.py`（盲测 A/B 对比）。
@@ -31,7 +31,7 @@
 flowchart TD
     L4E["L4 OFS_Editor (GLFW + Dear ImGui Docking + ImPlot)"]
     L4R["L4 OFS_Render (OpenGL 4.5 DSA + Instancing + 4x MSAA)"]
-    L3["L3 OFS_Bridge (预留：OpenSCENARIO .xosc / esmini / CARLA)"]
+    L3["L3 OFS_Bridge (OpenSCENARIO .xosc / JSONL / TCP Co-Sim)"]
     L2["L2 OFS_Simu (定步长引擎 + SoA + IDM)"]
     L1["L1 OFS_RoadNet (2D SpatialHashGrid + 车道序列查询)"]
     L0I["L0 OFS_Interfaces (IDriverModel / ISimBridge)"]
@@ -88,3 +88,15 @@ ctest --test-dir build/headless-release -C Release --output-on-failure
 不传入任何安全阈值时，运行结论为 `UNASSESSED`，表示仿真完成但没有作安全判定。`--max-collisions`、`--min-ttc-sec`、`--max-decel-mps2` 和 `--max-jerk-mps3` 可组合成显式 criteria；满足全部可评估条件为 `PASS`，违反条件为 `FAIL`，缺少 Ego 或必需指标不可用为 `INCONCLUSIVE`。配置条件后，`FAIL` 和 `INCONCLUSIVE` 会以非零退出码返回，供 CI 阻断。
 
 当前 runner 消费项目现有 OpenSCENARIO 加载器所支持的场景子集，不代表完整 ASAM OpenSCENARIO 语义覆盖。相对 OpenDRIVE 路网路径先按场景文件目录解析，再按当前工作目录解析。
+
+## 实时 TCP 联合仿真
+
+在编辑器的“外部规控闭环”面板中连接 IPv4 `host:port`，再启动项目附带的示例规控进程：
+
+```powershell
+python scripts\mock_ad_agent.py --host 127.0.0.1 --port 5555
+```
+
+每个 JSONL 感知请求对应一行 `{"step": 42, "time": 0.84, "ego": {...}, "lead_gap": 20.0, "ttc": 5.0, "collision": false}`；规控端应回一行 `{"step": 42, "accel": -3.2}`。为兼容旧客户端，响应中的 `step` 可省略；如果提供，必须匹配当前请求。控制回复只接受有限数值 `accel`，并限制在 `-9.0` 到 `4.5 m/s²`。
+
+TCP 连接超时上限为 2 秒；单个同步步的发送与回复共享 100 毫秒截止时间，控制行最大为 8 KiB。超时、断连、畸形回复或步号不匹配都会关闭连接并暂停仿真。故障不会自动恢复：请手动重连，或明确选择“切回内置 IDM”；仿真运行期间禁止修改桥接连接。

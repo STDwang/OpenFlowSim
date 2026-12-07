@@ -10,6 +10,17 @@ target_link_libraries(OFS_SmokeTests
 
 add_test(NAME SimuCoreSmokeTest COMMAND OFS_SmokeTests)
 
+add_executable(OFS_TcpBridgeTests
+    TcpSimBridgeTests.cpp
+)
+
+target_link_libraries(OFS_TcpBridgeTests
+    PRIVATE
+        ofs::Bridge
+)
+
+add_test(NAME TcpSimBridgeTests COMMAND OFS_TcpBridgeTests)
+
 add_executable(OFS_ValidationTests
     ValidationTests.cpp
 )

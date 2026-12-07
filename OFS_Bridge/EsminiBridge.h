@@ -26,12 +26,13 @@ public:
     bool connect(const std::string& endpoint) override;
     void disconnect() override;
     bool syncStep(const SimuSnapshot& snapshot, EgoVehicleState& outEgoState) override;
+    std::string getLastError() const override;
 
     // 设置关联的 OpenDRIVE 路网路径 (用于 xosc 模式导出)
     void setXodrFilePath(const std::string& xodrPath);
 
     // 获取累计成功同步的仿真步数
-    std::uint64_t getSyncedFrameCount() const;
+    std::uint64_t getSyncedFrameCount() const override;
 
 private:
     enum class Mode : std::uint8_t
@@ -44,6 +45,7 @@ private:
     Mode mMode = Mode::Disconnected;
     std::string mEndpointTarget;
     std::string mXodrPath = "assets/maps/curved_highway.xodr";
+    std::string mLastError;
     bool mbXoscExported = false;
     std::ofstream mStream;
     std::uint64_t mSyncedFrames = 0;

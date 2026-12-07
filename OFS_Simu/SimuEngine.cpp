@@ -28,9 +28,21 @@ void SimuEngine::setDriverModel(std::unique_ptr<IDriverModel> pDriverModel)
     }
 }
 
-void SimuEngine::setSimBridge(ISimBridge* pBridge)
+bool SimuEngine::setSimBridge(ISimBridge* pBridge)
 {
-    mpSimBridge = pBridge;
+    {
+        std::lock_guard<std::mutex> lock(mBridgeMutex);
+        if (mbRunning.load(std::memory_order_acquire))
+        {
+            return false;
+        }
+        mpSimBridge = pBridge;
+        mbHasExternalEgoAccel = false;
+        mExternalEgoAccel = 0.0f;
+        mbBridgeFaulted.store(false, std::memory_order_release);
+    }
+    publishSnapshot(0.0);
+    return true;
 }
 
 bool SimuEngine::loadRoadNetwork(const std::string& xodrPath, std::string& outError)
@@ -118,19 +130,28 @@ double SimuEngine::getTimeScale() const
 
 void SimuEngine::startSimu()
 {
-    if (mbRunning.exchange(true))
+    if (mSimuThread.joinable())
     {
-        return;
+        if (mbRunning.load(std::memory_order_acquire))
+        {
+            return;
+        }
+        mSimuThread.join();
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mBridgeMutex);
+        if (mbBridgeFaulted.load(std::memory_order_acquire) || mbRunning.exchange(true))
+        {
+            return;
+        }
     }
     mSimuThread = std::thread(&SimuEngine::runLoop, this);
 }
 
 void SimuEngine::stopSimu()
 {
-    if (!mbRunning.exchange(false))
-    {
-        return;
-    }
+    mbRunning.store(false, std::memory_order_release);
     if (mSimuThread.joinable())
     {
         mSimuThread.join();
@@ -152,6 +173,11 @@ bool SimuEngine::isRunning() const
     return mbRunning.load(std::memory_order_acquire);
 }
 
+bool SimuEngine::isBridgeFaulted() const
+{
+    return mbBridgeFaulted.load(std::memory_order_acquire);
+}
+
 void SimuEngine::runLoop()
 {
     using Clock = std::chrono::steady_clock;
@@ -160,6 +186,11 @@ void SimuEngine::runLoop()
     {
         const auto frameStart = Clock::now();
         stepOnce();
+        if (mbBridgeFaulted.load(std::memory_order_acquire))
+        {
+            mbRunning.store(false, std::memory_order_release);
+            break;
+        }
         const double scale = mTimeScale.load(std::memory_order_acquire);
         if (scale > 0.0)
         {
@@ -175,6 +206,11 @@ void SimuEngine::runLoop()
 
 void SimuEngine::stepOnce()
 {
+    if (mbBridgeFaulted.load(std::memory_order_acquire))
+    {
+        return;
+    }
+
     using Clock = std::chrono::steady_clock;
     const auto t0 = Clock::now();
 
@@ -749,25 +785,53 @@ void SimuEngine::publishSnapshot(double lastStepCostMs)
     dst.runInfo.lastStepCostMs = lastStepCostMs;
     dst.runInfo.threadCount = 1;
     dst.safety = mSafetyMetrics;
+    dst.bridge = SimBridgeStatus{};
     dst.vehicles = mVehicles;
 
-    // 若挂载了外部智驾桥接器，在发布前于写者线程独占态完成同步，严格维护三缓冲单写单读契约
-    if (mpSimBridge != nullptr)
+    // 桥接同步失败后不再调用外部控制器，避免静默回退到内置驾驶模型。
+    std::lock_guard<std::mutex> bridgeLock(mBridgeMutex);
+    if (mpSimBridge != nullptr && !mbBridgeFaulted.load(std::memory_order_acquire))
     {
         EgoVehicleState egoState{};
-        if (mpSimBridge->syncStep(dst, egoState) && egoState.isValid && egoState.overrideAccel)
+        const bool synced = mpSimBridge->syncStep(dst, egoState);
+        dst.bridge.syncedFrameCount = mpSimBridge->getSyncedFrameCount();
+        if (!synced)
+        {
+            mbHasExternalEgoAccel = false;
+            mbBridgeFaulted.store(true, std::memory_order_release);
+            dst.bridge.state = SimBridgeState::Faulted;
+            dst.bridge.lastError = mpSimBridge->getLastError();
+            if (dst.bridge.lastError.empty())
+            {
+                dst.bridge.lastError = "外部联合仿真同步失败";
+            }
+        }
+        else if (egoState.isValid && egoState.overrideAccel)
         {
             mbHasExternalEgoAccel = true;
             mExternalEgoAccel = egoState.targetAccel;
+            dst.bridge.state = SimBridgeState::Connected;
         }
         else
         {
             mbHasExternalEgoAccel = false;
+            dst.bridge.state = SimBridgeState::Connected;
+        }
+    }
+    else if (mbBridgeFaulted.load(std::memory_order_acquire))
+    {
+        mbHasExternalEgoAccel = false;
+        dst.bridge.state = SimBridgeState::Faulted;
+        if (mpSimBridge != nullptr)
+        {
+            dst.bridge.syncedFrameCount = mpSimBridge->getSyncedFrameCount();
+            dst.bridge.lastError = mpSimBridge->getLastError();
         }
     }
     else
     {
         mbHasExternalEgoAccel = false;
+        dst.bridge.state = SimBridgeState::Disconnected;
     }
 
     mSnapshotBuffer.publish();

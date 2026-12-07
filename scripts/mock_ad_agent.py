@@ -6,7 +6,7 @@ OpenFlowSim 外部智驾规控闭环示例脚本 (Mock AD Planning & Control Age
 
 协议：TCP JSON-Lines
 - 接收 OpenFlowSim 每步推送的感知状态：{"step":..., "time":..., "ego":{...}, "lead_gap":..., "ttc":...}
-- 运行 AEB + ACC 纵向规控算法，回传加速度指令：{"accel": -3.2}
+- 运行 AEB + ACC 纵向规控算法，回传带步号的加速度指令：{"step": 42, "accel": -3.2}
 """
 
 import argparse
@@ -63,7 +63,7 @@ def serve(host: str, port: int) -> None:
                     ttc = float(msg.get("ttc", 99.9))
 
                     accel = compute_ad_accel(ego_speed, lead_gap, ttc)
-                    writer.write(json.dumps({"accel": round(accel, 3)}) + "\n")
+                    writer.write(json.dumps({"step": msg.get("step"), "accel": round(accel, 3)}) + "\n")
                     writer.flush()
 
                     frame_count += 1

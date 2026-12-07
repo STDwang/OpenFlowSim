@@ -38,8 +38,11 @@ public:
     // 断开连接并释放资源
     virtual void disconnect() = 0;
 
-    // 同步单步状态：将本引擎背景车流推送给外部，同时拉取外部自车 (Ego) 最新状态
+    // 同步单步状态；失败必须设置可诊断错误，调用方会暂停闭环仿真。
     virtual bool syncStep(const SimuSnapshot& snapshot, EgoVehicleState& outEgoState) = 0;
+
+    virtual std::string getLastError() const = 0;
+    virtual std::uint64_t getSyncedFrameCount() const = 0;
 };
 
 } // namespace ofs

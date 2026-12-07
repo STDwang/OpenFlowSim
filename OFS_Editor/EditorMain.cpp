@@ -729,6 +729,7 @@ int main(int argc, char** argv)
     ofs::TcpSimBridge tcpBridge;
     char tcpEndpointBuf[64] = "127.0.0.1:5555";
     std::string bridgeStatusMsg;
+    std::string loggedBridgeFault;
 
     auto clearPlotHistory = [&]()
     {
@@ -959,7 +960,7 @@ int main(int argc, char** argv)
         if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Space, false))
         {
             if (simuEngine.isRunning()) simuEngine.stopSimu();
-            else simuEngine.startSimu();
+            else if (!simuEngine.isBridgeFaulted()) simuEngine.startSimu();
         }
         if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F2, false))
         {
@@ -1025,8 +1026,16 @@ int main(int argc, char** argv)
             {
                 if (!simuEngine.isRunning())
                 {
-                    if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kStartSimu), "Space")) simuEngine.startSimu();
-                    if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kStepOnce))) simuEngine.stepOnce();
+                    if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kStartSimu), "Space",
+                                         false, !simuEngine.isBridgeFaulted()))
+                    {
+                        simuEngine.startSimu();
+                    }
+                    if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kStepOnce),
+                                         nullptr, false, !simuEngine.isBridgeFaulted()))
+                    {
+                        simuEngine.stepOnce();
+                    }
                 }
                 else
                 {
@@ -1124,7 +1133,9 @@ int main(int argc, char** argv)
             if (!simuEngine.isRunning())
             {
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.48f, 0.30f, 1.0f));
+                ImGui::BeginDisabled(simuEngine.isBridgeFaulted());
                 if (ImGui::Button(ofs::tr(uiLang, ofs::i18n::kToolbarPlay))) simuEngine.startSimu();
+                ImGui::EndDisabled();
                 ImGui::PopStyleColor();
             }
             else
@@ -1141,7 +1152,7 @@ int main(int argc, char** argv)
             }
             ImGui::PopStyleColor();
             ImGui::SameLine();
-            ImGui::BeginDisabled(simuEngine.isRunning());
+            ImGui::BeginDisabled(simuEngine.isRunning() || simuEngine.isBridgeFaulted());
             if (ImGui::Button(ofs::tr(uiLang, ofs::i18n::kToolbarStep))) simuEngine.stepOnce();
             ImGui::EndDisabled();
 
@@ -1288,16 +1299,40 @@ int main(int argc, char** argv)
             ImGui::Separator();
             ImGui::TextDisabled("外部规控闭环 (TCP Co-Sim)");
             ImGui::SetNextItemWidth(-1.0f);
+            ImGui::BeginDisabled(simuEngine.isRunning());
             ImGui::InputText("##TcpEndpoint", tcpEndpointBuf, sizeof(tcpEndpointBuf));
-            if (!tcpBridge.isConnected())
+            ImGui::EndDisabled();
+            if (simuEngine.isBridgeFaulted())
             {
-                if (ImGui::Button("连接外部规控 (mock_ad_agent.py)", ImVec2(-1.0f, 26.0f)))
+                const std::string bridgeError = tcpBridge.getLastError();
+                bridgeStatusMsg = !bridgeError.empty()
+                                      ? bridgeError
+                                      : (snap.bridge.lastError.empty()
+                                             ? "外部联合仿真失效，仿真已暂停。请重连或明确切回 IDM。"
+                                             : snap.bridge.lastError);
+                if (loggedBridgeFault != bridgeStatusMsg)
+                {
+                    loggedBridgeFault = bridgeStatusMsg;
+                    pushLog(snap.runInfo.simuTimeSec, "Co-Sim 故障： " + bridgeStatusMsg);
+                }
+                ImGui::TextColored(ImVec4(1.0f, 0.30f, 0.22f, 1.0f), "Co-Sim 故障，仿真已暂停");
+                ImGui::TextWrapped("%s", bridgeStatusMsg.c_str());
+                ImGui::BeginDisabled(simuEngine.isRunning());
+                if (ImGui::Button("重新连接外部规控", ImVec2(-1.0f, 26.0f)))
                 {
                     if (tcpBridge.connect(tcpEndpointBuf))
                     {
-                        simuEngine.setSimBridge(&tcpBridge);
-                        bridgeStatusMsg = std::string("已接管 Ego 闭环: ") + tcpEndpointBuf;
-                        pushLog(snap.runInfo.simuTimeSec, bridgeStatusMsg);
+                        if (simuEngine.setSimBridge(&tcpBridge))
+                        {
+                            bridgeStatusMsg = std::string("已重新接管 Ego 闭环: ") + tcpEndpointBuf;
+                            loggedBridgeFault.clear();
+                            pushLog(snap.runInfo.simuTimeSec, bridgeStatusMsg);
+                        }
+                        else
+                        {
+                            tcpBridge.disconnect();
+                            bridgeStatusMsg = "仿真线程尚未停止，无法更改桥接连接";
+                        }
                     }
                     else
                     {
@@ -1305,21 +1340,62 @@ int main(int argc, char** argv)
                         pushLog(snap.runInfo.simuTimeSec, bridgeStatusMsg);
                     }
                 }
+                if (ImGui::Button("明确切回内置 IDM", ImVec2(-1.0f, 26.0f)))
+                {
+                    if (simuEngine.setSimBridge(nullptr))
+                    {
+                        tcpBridge.disconnect();
+                        bridgeStatusMsg = "已明确切回内置 IDM 模型";
+                        loggedBridgeFault.clear();
+                        pushLog(snap.runInfo.simuTimeSec, bridgeStatusMsg);
+                    }
+                }
+                ImGui::EndDisabled();
+            }
+            else if (!tcpBridge.isConnected())
+            {
+                ImGui::BeginDisabled(simuEngine.isRunning());
+                if (ImGui::Button("连接外部规控 (mock_ad_agent.py)", ImVec2(-1.0f, 26.0f)))
+                {
+                    if (tcpBridge.connect(tcpEndpointBuf))
+                    {
+                        if (simuEngine.setSimBridge(&tcpBridge))
+                        {
+                            bridgeStatusMsg = std::string("已接管 Ego 闭环: ") + tcpEndpointBuf;
+                            pushLog(snap.runInfo.simuTimeSec, bridgeStatusMsg);
+                        }
+                        else
+                        {
+                            tcpBridge.disconnect();
+                            bridgeStatusMsg = "仿真线程尚未停止，无法更改桥接连接";
+                        }
+                    }
+                    else
+                    {
+                        bridgeStatusMsg = tcpBridge.getLastError();
+                        pushLog(snap.runInfo.simuTimeSec, bridgeStatusMsg);
+                    }
+                }
+                ImGui::EndDisabled();
             }
             else
             {
+                ImGui::BeginDisabled(simuEngine.isRunning());
                 if (ImGui::Button("断开外部规控桥接", ImVec2(-1.0f, 26.0f)))
                 {
-                    simuEngine.setSimBridge(nullptr);
-                    tcpBridge.disconnect();
-                    bridgeStatusMsg = "已切回内置 IDM 模型";
-                    pushLog(snap.runInfo.simuTimeSec, bridgeStatusMsg);
+                    if (simuEngine.setSimBridge(nullptr))
+                    {
+                        tcpBridge.disconnect();
+                        bridgeStatusMsg = "已切回内置 IDM 模型";
+                        pushLog(snap.runInfo.simuTimeSec, bridgeStatusMsg);
+                    }
                 }
+                ImGui::EndDisabled();
                 ImGui::TextColored(ImVec4(0.25f, 0.92f, 0.55f, 1.0f),
                                    "已同步帧数: %llu",
                                    static_cast<unsigned long long>(tcpBridge.getSyncedFrameCount()));
             }
-            if (!bridgeStatusMsg.empty())
+            if (!bridgeStatusMsg.empty() && !simuEngine.isBridgeFaulted())
             {
                 ImGui::TextWrapped("%s", bridgeStatusMsg.c_str());
             }
@@ -1611,7 +1687,8 @@ int main(int argc, char** argv)
                         snap.runInfo.simuTimeSec,
                         kTimeScaleLabels[static_cast<std::size_t>(timeScaleIdx)],
                         snap.runInfo.lastStepCostMs,
-                        tcpBridge.isConnected() ? "TCP Co-Sim ON" : "Built-in IDM",
+                        simuEngine.isBridgeFaulted() ? "Co-Sim FAULT / PAUSED" :
+                            (tcpBridge.isConnected() ? "TCP Co-Sim ON" : "Built-in IDM"),
                         camera.isOrtho2D() ? "2D Ortho" : "3D Persp");
             ImGui::End();
             ImGui::PopStyleVar(2);

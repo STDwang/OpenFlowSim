@@ -117,6 +117,20 @@ struct SafetyMetrics
     float maxJerkMps3 = 0.0f;
 };
 
+enum class SimBridgeState : std::uint8_t
+{
+    Disconnected = 0,
+    Connected = 1,
+    Faulted = 2
+};
+
+struct SimBridgeStatus
+{
+    SimBridgeState state = SimBridgeState::Disconnected;
+    std::uint64_t syncedFrameCount = 0;
+    std::string lastError;
+};
+
 // 标准 OpenSCENARIO (.xosc) 解析后的实体初始定义
 struct ScenarioEntityDesc
 {
@@ -167,6 +181,7 @@ struct SimuSnapshot
 {
     SimuRunInfo runInfo;
     SafetyMetrics safety;
+    SimBridgeStatus bridge;
     VehicleStateSoA vehicles;
 };
 
