@@ -8,7 +8,7 @@
 - **ASAM OpenDRIVE (`.xodr`) 路网层**：集成 Apache-2.0 开源库 `pageldev/libOpenDRIVE 0.5.0`，支持解析标准 `.xodr` 直线/圆弧/缓和曲线路网、Frenet `(roadId, laneId, s, t)` ↔ 3D `(x, y, z, headingRad)` 精确映射与 3D 路面/标线三角网格提取，内置 4 车道 S 弯样例路网 [assets/maps/curved_highway.xodr](assets/maps/curved_highway.xodr)。
 - **ASAM OpenSCENARIO (`.xosc`) 与联合仿真桥接（`OFS_Bridge`）**：基于 MIT 协议 `pugixml` 导出标准 `.xosc`；`EsminiBridge` 支持 `xosc://` 场景导出与 `jsonl://` 状态流，`TcpSimBridge` 提供有界 TCP JSON-Lines 闭环，并在超时、断连或协议错误时锁存故障、暂停仿真，禁止静默切回 IDM。
 - **无头场景回归运行器（`OFS_ScenarioRunner`）**：固定步长运行现有 OpenSCENARIO 支持子集，输出版本化 `run.json` 与逐步 Ego `ego_trace.csv`；安全结论仅在显式 criteria 下评估，区分 `PASS` / `FAIL` / `INCONCLUSIVE` / `UNASSESSED`。
-- **OpenGL 4.5 Core DSA 渲染与交互编辑器**：基于 `GLFW + GLAD (GL 4.5 Core) + GLM + Dear ImGui (Docking) + ImPlot`，支持动态 OpenDRIVE 弯道路面与标线渲染、单 Draw Call GPU Instancing 渲染立体车辆、4x MSAA 离屏 FBO、屏幕空间导数 `fwidth` 无限抗锯齿网格、解析柔和接触阴影、**GPU Color-ID (`GL_R32UI`) 鼠标拾取选中车辆**、选中车辆 `ImPlot` 实时车速波形、一键触发 Cut-in 加塞与一键导出 `.xosc`。
+- **OpenGL 4.5 Core DSA 渲染与交互编辑器**：基于 `GLFW + GLAD (GL 4.5 Core) + GLM + Dear ImGui (Docking) + ImPlot`，支持动态 OpenDRIVE 弯道路面与标线渲染、单 Draw Call GPU Instancing 渲染立体车辆、4x MSAA 离屏 FBO、屏幕空间导数 `fwidth` 无限抗锯齿网格、解析柔和接触阴影、**GPU Color-ID (`GL_R32UI`) 鼠标拾取选中车辆**、选中车辆 `ImPlot` 实时车速波形、一键触发 Cut-in 加塞与一键导出 `.xosc`；默认 3D 视口占 DockSpace 宽度 72%，场景、检查器与遥测改为侧栏标签页，窄栏遥测图表自动改为纵向排布并简化刻度。
 - **物理 + 视觉自动化验收闭环**：内置 `--capture <dir>` 无交互确定性离屏抓帧模式，配合 `OFS_SmokeTests`（7 项全量回归 + 1k/5k/10k 车压测）、`scripts/measure_frame.py`（量化门禁，含 Alpha=255 断言）和 `scripts/ab_sheet.py`（盲测 A/B 对比）。
 
 ## 无头物理内核性能基准（Windows / MSVC Release / 单线程）

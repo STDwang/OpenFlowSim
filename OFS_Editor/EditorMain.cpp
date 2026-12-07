@@ -1221,7 +1221,7 @@ int main(int argc, char** argv)
             ImGui::PopStyleVar(2);
         }
 
-        // ── 3. 四区专业 DockSpace（左：场景与闭环 | 中：3D 视口 | 右：安全评测与属性 | 底：并排波形与日志） ──
+        // ── 3. 视口优先 DockSpace：左侧上下文面板标签页 + 右侧主视口 ──
         const float workTop = mainVp->Pos.y + menuBarHeight + kToolbarHeight;
         const float workHeight = std::max(160.0f, mainVp->Size.y - menuBarHeight - kToolbarHeight - kStatusBarHeight);
         const ImVec2 dockHostSize(mainVp->Size.x, workHeight);
@@ -1249,22 +1249,16 @@ int main(int argc, char** argv)
                 ImGui::DockBuilderAddNode(dockspaceId, ImGuiDockNodeFlags_DockSpace);
                 ImGui::DockBuilderSetNodeSize(dockspaceId, dockHostSize);
 
-                ImGuiID dockTopId = dockspaceId;
-                ImGuiID dockBottomId = 0;
-                ImGui::DockBuilderSplitNode(dockspaceId, ImGuiDir_Down, 0.25f, &dockBottomId, &dockTopId);
+                ImGuiID dockContextId = 0;
+                ImGuiID dockViewportId = 0;
+                // 主视口保留 72% 宽度，高于视觉规格卡要求的 70% 最低占比。
+                ImGui::DockBuilderSplitNode(dockspaceId, ImGuiDir_Left, 0.28f,
+                                            &dockContextId, &dockViewportId);
 
-                ImGuiID dockLeftId = 0;
-                ImGuiID dockCenterRightId = 0;
-                ImGui::DockBuilderSplitNode(dockTopId, ImGuiDir_Left, 0.20f, &dockLeftId, &dockCenterRightId);
-
-                ImGuiID dockRightId = 0;
-                ImGuiID dockCenterId = 0;
-                ImGui::DockBuilderSplitNode(dockCenterRightId, ImGuiDir_Right, 0.26f, &dockRightId, &dockCenterId);
-
-                ImGui::DockBuilderDockWindow(ofs::tr(uiLang, ofs::i18n::kPanelScenario), dockLeftId);
-                ImGui::DockBuilderDockWindow(ofs::tr(uiLang, ofs::i18n::kPanelViewport), dockCenterId);
-                ImGui::DockBuilderDockWindow(ofs::tr(uiLang, ofs::i18n::kPanelInspector), dockRightId);
-                ImGui::DockBuilderDockWindow(ofs::tr(uiLang, ofs::i18n::kPanelTelemetry), dockBottomId);
+                ImGui::DockBuilderDockWindow(ofs::tr(uiLang, ofs::i18n::kPanelTelemetry), dockContextId);
+                ImGui::DockBuilderDockWindow(ofs::tr(uiLang, ofs::i18n::kPanelInspector), dockContextId);
+                ImGui::DockBuilderDockWindow(ofs::tr(uiLang, ofs::i18n::kPanelScenario), dockContextId);
+                ImGui::DockBuilderDockWindow(ofs::tr(uiLang, ofs::i18n::kPanelViewport), dockViewportId);
                 ImGui::DockBuilderFinish(dockspaceId);
                 bRequestResetLayout = false;
             }
@@ -1606,7 +1600,7 @@ int main(int argc, char** argv)
             ImGui::End();
         }
 
-        // ── 面板 D（底）：宽屏并排遥测波形 + 运行事件日志 ──
+        // ── 面板 D：按可用空间自适应排布遥测波形与运行事件日志 ──
         if (bShowTelemetryPanel)
         {
             ImGui::Begin(ofs::tr(uiLang, ofs::i18n::kPanelTelemetry), &bShowTelemetryPanel);
@@ -1615,27 +1609,50 @@ int main(int argc, char** argv)
                 if (ImGui::BeginTabItem("实时遥测波形 (ImPlot)"))
                 {
                     const ImVec2 avail = ImGui::GetContentRegionAvail();
-                    const float halfW = std::max(200.0f, (avail.x - ImGui::GetStyle().ItemSpacing.x) * 0.5f);
-                    const float plotH = std::max(110.0f, avail.y - 2.0f);
+                    const ImVec2 spacing = ImGui::GetStyle().ItemSpacing;
+                    const bool plotsSideBySide = avail.x >= 640.0f;
+                    const float plotW = plotsSideBySide
+                                            ? (avail.x - spacing.x) * 0.5f
+                                            : avail.x;
+                    const float plotH = plotsSideBySide
+                                            ? avail.y - 2.0f
+                                            : (avail.y - spacing.y) * 0.5f;
+                    const ImVec2 plotSize(plotW, std::max(110.0f, plotH));
                     const ImPlotFlags plotFlags = ImPlotFlags_NoLegend | ImPlotFlags_NoMenus;
                     const int sampleCount = static_cast<int>(timeHistory.size());
                     const double xMin = sampleCount > 0 ? static_cast<double>(timeHistory.front()) : 0.0;
                     const double xMax = sampleCount > 0 ? std::max(xMin + 1.0, static_cast<double>(timeHistory.back())) : 5.0;
 
-                    if (ImPlot::BeginPlot(ofs::tr(uiLang, ofs::i18n::kPlotSpeedTitle), ImVec2(halfW, plotH), plotFlags))
+                    if (ImPlot::BeginPlot(ofs::tr(uiLang, ofs::i18n::kPlotSpeedTitle), plotSize, plotFlags))
                     {
                         ImPlot::SetupAxes("t (s)", "m/s", 0, ImPlotAxisFlags_AutoFit);
+                        ImPlot::SetupAxisFormat(ImAxis_X1, "%.1f");
+                        ImPlot::SetupAxisFormat(ImAxis_Y1, "%.1f");
                         ImPlot::SetupAxisLimits(ImAxis_X1, xMin, xMax, ImGuiCond_Always);
                         if (sampleCount > 0)
                         {
+                            const auto speedBounds = std::minmax_element(selectedSpeedHistory.begin(),
+                                                                         selectedSpeedHistory.end());
+                            // Keep near-constant traces from magnifying sub-m/s jitter.
+                            if (*speedBounds.second - *speedBounds.first < 1.0f)
+                            {
+                                const double center = 0.5 * (*speedBounds.first + *speedBounds.second);
+                                ImPlot::SetupAxisLimits(ImAxis_Y1, center - 0.5, center + 0.5,
+                                                        ImGuiCond_Always);
+                            }
                             ImPlot::PlotLine("v", timeHistory.data(), selectedSpeedHistory.data(), sampleCount);
                         }
                         ImPlot::EndPlot();
                     }
-                    ImGui::SameLine();
-                    if (ImPlot::BeginPlot(ofs::tr(uiLang, ofs::i18n::kPlotCostTitle), ImVec2(halfW, plotH), plotFlags))
+                    if (plotsSideBySide)
+                    {
+                        ImGui::SameLine();
+                    }
+                    if (ImPlot::BeginPlot(ofs::tr(uiLang, ofs::i18n::kPlotCostTitle), plotSize, plotFlags))
                     {
                         ImPlot::SetupAxes("t (s)", "ms", 0, ImPlotAxisFlags_AutoFit);
+                        ImPlot::SetupAxisFormat(ImAxis_X1, "%.1f");
+                        ImPlot::SetupAxisFormat(ImAxis_Y1, "%.1f");
                         ImPlot::SetupAxisLimits(ImAxis_X1, xMin, xMax, ImGuiCond_Always);
                         if (sampleCount > 0)
                         {
