@@ -35,6 +35,14 @@ struct RoadPose
     float laneWidth = 3.5f;
 };
 
+// 路网中可行驶车道元数据（用于在任意 .xodr 路网上自动生成背景车流）
+struct DrivingLaneSpan
+{
+    std::int32_t roadId = 0;
+    std::int32_t laneId = -1;
+    float length = 0.0f;
+};
+
 class RoadNetwork
 {
 public:
@@ -72,6 +80,12 @@ public:
 
     // 生成可供 OpenGL 直接渲染的 3D 沥青路面与标准车道标线三角网格
     RoadMeshData buildRenderMesh(double eps = 0.25) const;
+
+    // 查询当前路网在世界坐标 XY 平面上的包围盒（用于 2D 全局俯视自动居中适配）
+    bool getNetworkBounds(float& outMinX, float& outMaxX, float& outMinY, float& outMaxY) const;
+
+    // 枚举当前路网所有有效行车道 (type == "driving" 且 laneId != 0)
+    std::vector<DrivingLaneSpan> listDrivingLanes() const;
 
 private:
     const odr::Road* findRoad(std::int32_t roadId) const;

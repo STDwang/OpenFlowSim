@@ -41,6 +41,7 @@ const char* kGridFragmentSrc = R"GLSL(
 #version 450 core
 in vec3 vWorldPos;
 uniform vec3 uCameraPos;
+uniform float uIsOrtho2D;
 out vec4 FragColor;
 
 float gridLine(vec2 coord, float scale)
@@ -53,6 +54,18 @@ float gridLine(vec2 coord, float scale)
 
 void main()
 {
+    if (uIsOrtho2D > 0.5)
+    {
+        // 2D 高精地图模式：无距离雾效，采用深海蓝灰底图 + 50m/250m 大尺度工程网格
+        vec3 bg2d = vec3(0.068, 0.095, 0.145);
+        vec3 grid2d = vec3(0.185, 0.245, 0.340);
+        float subG = gridLine(vWorldPos.xy, 50.0) * 0.28;
+        float mainG = gridLine(vWorldPos.xy, 250.0) * 0.65;
+        vec3 color2d = mix(bg2d, grid2d, max(subG, mainG));
+        FragColor = vec4(color2d, 1.0);
+        return;
+    }
+
     vec3 bgDeep = vec3(0.051, 0.067, 0.090);     // #0D1117
     vec3 gridCol = vec3(0.165, 0.204, 0.255);    // #2A3441
 
@@ -85,13 +98,14 @@ const char* kRoadFragmentSrc = R"GLSL(
 #version 450 core
 in vec3 vWorldPos;
 uniform vec3 uCameraPos;
+uniform float uIsOrtho2D;
 out vec4 FragColor;
 
 void main()
 {
     vec3 bgDeep = vec3(0.051, 0.067, 0.090);      // #0D1117
-    vec3 roadCol = vec3(0.106, 0.133, 0.173);     // #1B222C
-    vec3 markCol = vec3(0.863, 0.890, 0.925);     // #DCE3EC
+    vec3 roadCol = (uIsOrtho2D > 0.5) ? vec3(0.205, 0.265, 0.355) : vec3(0.106, 0.133, 0.173);
+    vec3 markCol = (uIsOrtho2D > 0.5) ? vec3(0.945, 0.965, 0.990) : vec3(0.863, 0.890, 0.925);
 
     // 4 车道布局: lane -1..-4 中心位于 y = -3.5, -7.0, -10.5, -14.0
     // 路面边界: y = -1.75 (北边实线) 与 y = -15.75 (南边实线)
@@ -120,10 +134,12 @@ void main()
     float markAlpha = max(edgeSolid * 0.82, dashLine * dashPattern * 0.56);
     vec3 color = mix(surface, markCol, markAlpha);
 
-    // 远景雾效自然融入深空炭灰（与网格、车辆统一雾系数 0.0026）
-    float dist = length(vWorldPos.xy - uCameraPos.xy);
-    float fog = clamp(1.0 - exp(-dist * 0.0026), 0.0, 1.0);
-    color = mix(color, bgDeep, fog);
+    if (uIsOrtho2D < 0.5)
+    {
+        float dist = length(vWorldPos.xy - uCameraPos.xy);
+        float fog = clamp(1.0 - exp(-dist * 0.0026), 0.0, 1.0);
+        color = mix(color, bgDeep, fog);
+    }
 
     FragColor = vec4(color, 1.0);
 }
@@ -158,31 +174,33 @@ in vec2 vSt;
 
 uniform vec3 uCameraPos;
 uniform float uIsMarking;
+uniform float uIsOrtho2D;
 out vec4 FragColor;
 
 void main()
 {
     vec3 bgDeep = vec3(0.051, 0.067, 0.090);      // #0D1117
-    vec3 roadCol = vec3(0.106, 0.133, 0.173);     // #1B222C
-    vec3 markCol = vec3(0.863, 0.890, 0.925);     // #DCE3EC
+    vec3 roadCol = (uIsOrtho2D > 0.5) ? vec3(0.215, 0.278, 0.372) : vec3(0.106, 0.133, 0.173);
+    vec3 markCol = (uIsOrtho2D > 0.5) ? vec3(0.950, 0.972, 1.000) : vec3(0.863, 0.890, 0.925);
 
     vec3 color;
     if (uIsMarking > 0.5)
     {
-        // OpenDRIVE 标线柔白分层，避免纯白刺眼
-        color = mix(roadCol, markCol, 0.78);
+        color = mix(roadCol, markCol, (uIsOrtho2D > 0.5) ? 0.95 : 0.78);
     }
     else
     {
-        // 利用 OpenDRIVE 横向坐标 t 制造微弱车道胎痕明暗层次
         float laneLocal = fract(abs(vSt.y) / 3.5);
         float wheelWear = 1.0 - 0.08 * exp(-pow((laneLocal - 0.5) * 3.5, 2.0));
         color = roadCol * wheelWear;
     }
 
-    float dist = length(vWorldPos.xy - uCameraPos.xy);
-    float fog = clamp(1.0 - exp(-dist * 0.0026), 0.0, 1.0);
-    color = mix(color, bgDeep, fog);
+    if (uIsOrtho2D < 0.5)
+    {
+        float dist = length(vWorldPos.xy - uCameraPos.xy);
+        float fog = clamp(1.0 - exp(-dist * 0.0026), 0.0, 1.0);
+        color = mix(color, bgDeep, fog);
+    }
 
     FragColor = vec4(color, 1.0);
 }
@@ -326,6 +344,7 @@ in float vPartId;
 in float vFlags;
 
 uniform vec3 uCameraPos;
+uniform float uIsOrtho2D;
 out vec4 FragColor;
 
 void main()
@@ -339,6 +358,20 @@ void main()
     bool isBraking = (flags & 1) != 0;
     bool isEgo = (flags & 8) != 0;
     bool isSelected = (flags & 16) != 0;
+
+    if (uIsOrtho2D > 0.5)
+    {
+        // 2D 全局高精地图模式：无雾效、高对比度色块，确保 1.5km 鸟瞰下车流与急刹状态一目了然
+        vec3 col2d = isEgo ? vec3(0.05, 0.92, 1.00)
+                           : (isSelected ? vec3(0.98, 0.70, 0.12)
+                                         : (isBraking ? vec3(1.00, 0.34, 0.32) : vec3(0.80, 0.86, 0.94)));
+        if (vPartId >= 1.5 && vPartId < 2.5)
+        {
+            col2d *= 0.62; // 车顶座舱微暗，保留车头方向识别度
+        }
+        FragColor = vec4(col2d, 1.0);
+        return;
+    }
 
     vec3 N = normalize(vNormal);
     vec3 V = normalize(uCameraPos - vWorldPos);
@@ -543,14 +576,14 @@ bool SceneRenderer::initShaders(std::string& outError)
 
 void SceneRenderer::initGridAndRoadMeshes()
 {
-    // 无限网格随相机平移的巨型承载面
+    // 无限网格随相机平移的巨型承载面（覆盖 2D 全局 4.5km 视野）
     const float gridVerts[] = {
-        -900.0f, -900.0f, 0.0f,
-         900.0f, -900.0f, 0.0f,
-         900.0f,  900.0f, 0.0f,
-        -900.0f, -900.0f, 0.0f,
-         900.0f,  900.0f, 0.0f,
-        -900.0f,  900.0f, 0.0f
+        -4500.0f, -4500.0f, 0.0f,
+         4500.0f, -4500.0f, 0.0f,
+         4500.0f,  4500.0f, 0.0f,
+        -4500.0f, -4500.0f, 0.0f,
+         4500.0f,  4500.0f, 0.0f,
+        -4500.0f,  4500.0f, 0.0f
     };
     glCreateVertexArrays(1, &mGridVao);
     glCreateBuffers(1, &mGridVbo);
@@ -793,20 +826,33 @@ void SceneRenderer::renderSnapshot(const SimuSnapshot& snapshot,
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
 
-    // 清屏为锁定深空炭灰 #0D1117 (Alpha 恒为 1.0)
-    glClearColor(0.051f, 0.067f, 0.090f, 1.0f);
+    const bool isOrtho2D = camera.isOrtho2D();
+    const float orthoFlag = isOrtho2D ? 1.0f : 0.0f;
+
+    // 3D 模式锁定深空炭灰 #0D1117；2D 高精地图模式使用清晰深海蓝灰
+    if (isOrtho2D)
+    {
+        glClearColor(0.068f, 0.095f, 0.145f, 1.0f);
+    }
+    else
+    {
+        glClearColor(0.051f, 0.067f, 0.090f, 1.0f);
+    }
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
     const float aspect = static_cast<float>(mWidth) / static_cast<float>(mHeight);
     const glm::mat4 viewProj = camera.getProjectionMatrix(aspect) * camera.getViewMatrix();
     const glm::vec3 camPos = camera.getPosition();
 
-    // 1. 绘制无限抗锯齿网格地面
+    // 1. 绘制无限抗锯齿网格地面（关闭深度写入，防止带下坡/负高程的真实 OpenDRIVE 路网如 e6mini.xodr 被网格遮挡）
+    glDepthMask(GL_FALSE);
     mGridShader.bind();
     mGridShader.setMat4("uViewProj", viewProj);
     mGridShader.setVec3("uCameraPos", camPos);
+    mGridShader.setFloat("uIsOrtho2D", orthoFlag);
     glBindVertexArray(mGridVao);
     glDrawArrays(GL_TRIANGLES, 0, 6);
+    glDepthMask(GL_TRUE);
 
     // 2. 绘制沥青路面与标线：若已加载 OpenDRIVE 路网则渲染动态弯道网格，否则回退默认直道
     if (mOdrSurfaceIndexCount > 0)
@@ -814,6 +860,7 @@ void SceneRenderer::renderSnapshot(const SimuSnapshot& snapshot,
         mOdrRoadShader.bind();
         mOdrRoadShader.setMat4("uViewProj", viewProj);
         mOdrRoadShader.setVec3("uCameraPos", camPos);
+        mOdrRoadShader.setFloat("uIsOrtho2D", orthoFlag);
 
         mOdrRoadShader.setFloat("uIsMarking", 0.0f);
         glBindVertexArray(mOdrSurfaceVao);
@@ -831,6 +878,7 @@ void SceneRenderer::renderSnapshot(const SimuSnapshot& snapshot,
         mRoadShader.bind();
         mRoadShader.setMat4("uViewProj", viewProj);
         mRoadShader.setVec3("uCameraPos", camPos);
+        mRoadShader.setFloat("uIsOrtho2D", orthoFlag);
         glBindVertexArray(mRoadVao);
         glDrawArrays(GL_TRIANGLES, 0, 6);
     }
@@ -893,6 +941,7 @@ void SceneRenderer::renderSnapshot(const SimuSnapshot& snapshot,
         mVehicleShader.bind();
         mVehicleShader.setMat4("uViewProj", viewProj);
         mVehicleShader.setVec3("uCameraPos", camPos);
+        mVehicleShader.setFloat("uIsOrtho2D", orthoFlag);
         glBindVertexArray(mVehicleVao);
         glDrawElementsInstanced(GL_TRIANGLES,
                                 mVehicleIndexCount,

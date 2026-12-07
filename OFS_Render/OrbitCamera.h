@@ -24,8 +24,17 @@ class OrbitCamera
 public:
     OrbitCamera();
 
-    // 应用标准预设机位，并围绕指定焦点坐标对齐
+    // 应用标准预设机位，并围绕指定焦点坐标对齐（自动切回 3D 透视模式）
     void applyPreset(CameraPreset preset, const glm::vec3& focusTarget);
+
+    // 切换 2D 正交俯视模式 / 3D 透视模式
+    void setOrtho2D(bool enabled);
+    bool isOrtho2D() const;
+    float getOrthoHalfHeight() const;
+    float getDistance() const;
+
+    // 一键切到 2D 正交俯视模式，并自动居中适配整个路网包围盒
+    void fitBounds2D(const glm::vec3& center, float spanX, float spanY, float aspectRatio);
 
     // 交互控制：偏航/俯仰旋转、平面平移、滚轮缩放
     void rotate(float deltaYawRad, float deltaPitchRad);
@@ -52,7 +61,10 @@ private:
     // 垂直视场角 (度) 与近远裁剪面
     float mFovDeg = 45.0f;
     float mNearPlane = 0.5f;
-    float mFarPlane = 2000.0f;
+    float mFarPlane = 4000.0f;
+    // 2D 正交俯视全局路网模式开关与半高视野 (米)
+    bool mbOrtho2D = false;
+    float mOrthoHalfHeight = 180.0f;
 };
 
 } // namespace ofs

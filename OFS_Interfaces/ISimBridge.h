@@ -11,10 +11,12 @@
 namespace ofs
 {
 
-// 外部智驾自车 (Ego) 回传状态
+// 外部智驾自车 (Ego) 回传状态与控制指令
 struct EgoVehicleState
 {
     bool isValid = false;
+    bool overrideAccel = false;
+    float targetAccel = 0.0f;
     float posX = 0.0f;
     float posY = 0.0f;
     float posZ = 0.0f;

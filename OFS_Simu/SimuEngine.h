@@ -65,11 +65,21 @@ public:
     // 加载 ASAM OpenDRIVE (.xodr) 真实路网（需在仿真未运行或重置前调用）
     bool loadRoadNetwork(const std::string& xodrPath, std::string& outError);
 
+    // 加载标准 OpenSCENARIO (.xosc) 解析结果（重置车辆、注册动态触发事件与安全评测器）
+    void loadScenario(const ScenarioDefinition& scenario);
+
+    // 重置安全评测统计指标
+    void resetSafetyMetrics();
+
     // 获取当前加载的路网只读引用（供渲染层提取 3D 路面与标线网格）
     const RoadNetwork& getRoadNetwork() const;
 
     // 开关 MOBIL 自动换道模型（默认开启）
     void setLaneChangeEnabled(bool enabled);
+
+    // 设置仿真加速倍数（例如 0.5 / 1.0 / 2.0 / 5.0 / 10.0；<= 0 表示不限速全速运行）
+    void setTimeScale(double timeScale);
+    double getTimeScale() const;
 
     // 启动后台定步长仿真线程
     void startSimu();
@@ -96,6 +106,12 @@ private:
     // 消费本帧到达的控制命令
     void processPendingCommands();
 
+    // 检查并触发到期的 OpenSCENARIO 动态事件
+    void processScenarioEvents(float dt);
+
+    // 计算并更新本帧 Ego 智驾安全评测指标 (TTC / 碰撞 / 最大减速度 / 急动度)
+    void updateSafetyMetrics(float dt);
+
     // 发布当前内部状态到双缓冲快照
     void publishSnapshot(double lastStepCostMs);
 
@@ -107,8 +123,9 @@ private:
     // 递增车辆 ID 分配器
     std::uint64_t mNextVehicleId = 1;
 
-    // 仿真线程运行标志
+    // 仿真线程运行标志与加速倍数（原子变量支持运行期无锁调节）
     std::atomic<bool> mbRunning{false};
+    std::atomic<double> mTimeScale{1.0};
     // 独立仿真工作线程
     std::thread mSimuThread;
 
@@ -116,6 +133,22 @@ private:
     VehicleStateSoA mVehicles;
     // ASAM OpenDRIVE 静态路网与 Frenet 坐标映射
     RoadNetwork mRoadNetwork;
+    // OpenSCENARIO 实体名 -> 车辆 ID 映射与动态事件表
+    std::unordered_map<std::string, std::uint64_t> mhActorToVehiId;
+    std::vector<ScenarioEventDesc> mlScenarioEvents;
+    struct ActiveSpeedTarget
+    {
+        float targetSpeed = 0.0f;
+        float decelRate = 4.0f;
+    };
+    std::unordered_map<std::uint64_t, ActiveSpeedTarget> mhActiveSpeedTargets;
+    // 实时安全评测状态
+    SafetyMetrics mSafetyMetrics;
+    float mPrevEgoAccel = 0.0f;
+    bool mbHasPrevEgoAccel = false;
+    // 外部联合仿真桥接回传的 Ego 加速度覆盖指令（用于下一帧闭环控制）
+    bool mbHasExternalEgoAccel = false;
+    float mExternalEgoAccel = 0.0f;
     // 是否启用 MOBIL 自动换道
     bool mbLaneChangeEnabled = true;
     // 2D 空间哈希索引

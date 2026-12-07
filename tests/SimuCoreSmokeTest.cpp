@@ -5,6 +5,7 @@
 
 #include "EsminiBridge.h"
 #include "OpenScenarioExporter.h"
+#include "OpenScenarioLoader.h"
 #include "SimuEngine.h"
 #include <cmath>
 #include <cstdlib>
@@ -262,6 +263,38 @@ int main()
         const double avgMs = totalMs / kSteps;
         OFS_CHECK(avgMs < 20.0, "高密度车流压测超过 50Hz 单步 20ms 预算");
         std::cout << "[BENCH] " << vehicleCount << " 车平均单步耗时: " << avgMs << " ms (50Hz 预算: 20.0 ms)\n";
+    }
+
+    // 8. 生产级 OpenSCENARIO (.xosc) + 真实复杂 OpenDRIVE (e6mini.xodr) 加载与 TTC/碰撞安全评测回归
+    if (std::filesystem::exists("assets/scenarios/e6_cut_in.xosc") &&
+        std::filesystem::exists("assets/maps/e6mini.xodr"))
+    {
+        ScenarioDefinition scenario{};
+        std::string loadErr;
+        OFS_CHECK(OpenScenarioLoader::loadFromXosc("assets/scenarios/e6_cut_in.xosc", scenario, loadErr),
+                  "解析 e6_cut_in.xosc 失败");
+        OFS_CHECK(scenario.entities.size() == 4, "e6_cut_in.xosc 实体数量应为 4");
+        OFS_CHECK(scenario.events.size() == 2, "e6_cut_in.xosc 动态事件数量应为 2");
+
+        SimuEngine scEngine(0.02);
+        OFS_CHECK(scEngine.loadRoadNetwork(scenario.xodrFilePath, loadErr), "加载 e6mini.xodr 失败");
+
+        float minX = 0.0f, maxX = 0.0f, minY = 0.0f, maxY = 0.0f;
+        OFS_CHECK(scEngine.getRoadNetwork().getNetworkBounds(minX, maxX, minY, maxY), "e6mini.xodr 包围盒查询失败");
+        OFS_CHECK((maxY - minY) > 1000.0f, "e6mini.xodr 纵向跨度应超过 1000 米");
+
+        scEngine.loadScenario(scenario);
+        for (int step = 0; step < 300; ++step)
+        {
+            scEngine.stepOnce();
+        }
+        const auto& snap = scEngine.getLatestSnapshot();
+        OFS_CHECK(snap.safety.hasEgo, "安全评测未检测到 Ego 自车");
+        OFS_CHECK(!snap.safety.collisionDetected, "E6 Cut-in 场景中内置 IDM 不应发生碰撞");
+        OFS_CHECK(snap.safety.minTtcSec < 99.0f, "E6 Cut-in 场景应监测到有效近距 TTC");
+        std::cout << "[PASS] OpenSCENARIO (.xosc) 加载执行 + e6mini.xodr + TTC 安全评测通过 "
+                  << "(minTTC=" << snap.safety.minTtcSec << "s, minGap=" << snap.safety.minLeadGapM
+                  << "m, maxDecel=" << snap.safety.maxDecelMps2 << "m/s2)\n";
     }
 
     return 0;

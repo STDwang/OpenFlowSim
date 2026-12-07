@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace ofs
@@ -102,10 +103,70 @@ struct SimuRunInfo
     int threadCount = 1;
 };
 
+// 智驾闭环实时安全评测指标（TTC / 碰撞 / 舒适度）
+struct SafetyMetrics
+{
+    bool hasEgo = false;
+    bool collisionDetected = false;
+    std::uint32_t collisionCount = 0;
+    float currentTtcSec = 99.9f;
+    float minTtcSec = 99.9f;
+    float currentLeadGapM = 999.0f;
+    float minLeadGapM = 999.0f;
+    float maxDecelMps2 = 0.0f;
+    float maxJerkMps3 = 0.0f;
+};
+
+// 标准 OpenSCENARIO (.xosc) 解析后的实体初始定义
+struct ScenarioEntityDesc
+{
+    std::string name;
+    bool isEgo = false;
+    std::int32_t roadId = 0;
+    std::int32_t laneId = -1;
+    float initS = 0.0f;
+    float initOffset = 0.0f;
+    float initSpeed = 15.0f;
+    float length = 4.5f;
+    float width = 1.9f;
+    float height = 1.5f;
+};
+
+// 标准 OpenSCENARIO (.xosc) 触发事件动作类型
+enum class ScenarioActionType : std::uint8_t
+{
+    LaneChange = 0,
+    SetSpeed = 1
+};
+
+// 标准 OpenSCENARIO (.xosc) 事件触发定义
+struct ScenarioEventDesc
+{
+    std::string eventName;
+    std::string actorName;
+    double triggerTimeSec = 0.0;
+    ScenarioActionType actionType = ScenarioActionType::LaneChange;
+    std::int32_t targetLaneId = -1;
+    float targetSpeed = 10.0f;
+    float durationSec = 2.0f;
+    bool triggered = false;
+};
+
+// 完整 OpenSCENARIO (.xosc) 场景描述（由 OFS_Bridge 解析，交由 OFS_Simu 执行）
+struct ScenarioDefinition
+{
+    std::string scenarioName;
+    std::string xodrFilePath;
+    double stopDurationSec = 20.0;
+    std::vector<ScenarioEntityDesc> entities;
+    std::vector<ScenarioEventDesc> events;
+};
+
 // 供 3D 渲染线程与桥接层只读消费的完整单帧快照
 struct SimuSnapshot
 {
     SimuRunInfo runInfo;
+    SafetyMetrics safety;
     VehicleStateSoA vehicles;
 };
 

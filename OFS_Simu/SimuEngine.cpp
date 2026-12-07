@@ -38,6 +38,63 @@ bool SimuEngine::loadRoadNetwork(const std::string& xodrPath, std::string& outEr
     return mRoadNetwork.loadFromXodr(xodrPath, outError);
 }
 
+void SimuEngine::resetSafetyMetrics()
+{
+    mSafetyMetrics = SafetyMetrics{};
+    mPrevEgoAccel = 0.0f;
+    mbHasPrevEgoAccel = false;
+    mbHasExternalEgoAccel = false;
+    mExternalEgoAccel = 0.0f;
+}
+
+void SimuEngine::loadScenario(const ScenarioDefinition& scenario)
+{
+    // 清空现有状态与命令队列，确保场景从第 0 秒确定性起跑
+    mCommandQueue.drainCommands(mlFrameCommands);
+    mVehicles.clear();
+    mhActorToVehiId.clear();
+    mlScenarioEvents = scenario.events;
+    mhActiveSpeedTargets.clear();
+    mStepIndex = 0;
+    mSimuTimeSec = 0.0;
+    mNextVehicleId = 1;
+    resetSafetyMetrics();
+
+    for (const auto& entity : scenario.entities)
+    {
+        RoadPose pose{};
+        if (!mRoadNetwork.evalLanePose(entity.roadId, entity.laneId, entity.initS, entity.initOffset, pose))
+        {
+            pose.posX = entity.initS;
+            pose.posY = static_cast<float>(entity.laneId) * 3.5f + entity.initOffset;
+            pose.posZ = 0.0f;
+            pose.headingRad = 0.0f;
+        }
+
+        const std::uint64_t id = mNextVehicleId++;
+        mhActorToVehiId[entity.name] = id;
+
+        mVehicles.vehiIds.push_back(id);
+        mVehicles.roadIds.push_back(entity.roadId);
+        mVehicles.laneIds.push_back(entity.laneId);
+        mVehicles.posX.push_back(pose.posX);
+        mVehicles.posY.push_back(pose.posY);
+        mVehicles.posZ.push_back(pose.posZ);
+        mVehicles.headingRad.push_back(pose.headingRad);
+        mVehicles.laneS.push_back(entity.initS);
+        mVehicles.laneT.push_back(entity.initOffset);
+        mVehicles.speed.push_back(entity.initSpeed);
+        mVehicles.accel.push_back(0.0f);
+        mVehicles.length.push_back(entity.length > 0.5f ? entity.length : 4.5f);
+        mVehicles.width.push_back(entity.width > 0.5f ? entity.width : 1.9f);
+        mVehicles.height.push_back(entity.height > 0.5f ? entity.height : 1.5f);
+        mVehicles.signalFlags.push_back(entity.isEgo ? static_cast<std::uint8_t>(0x08) : static_cast<std::uint8_t>(0));
+    }
+
+    updateSafetyMetrics(static_cast<float>(mStepDt));
+    publishSnapshot(0.0);
+}
+
 const RoadNetwork& SimuEngine::getRoadNetwork() const
 {
     return mRoadNetwork;
@@ -46,6 +103,16 @@ const RoadNetwork& SimuEngine::getRoadNetwork() const
 void SimuEngine::setLaneChangeEnabled(bool enabled)
 {
     mbLaneChangeEnabled = enabled;
+}
+
+void SimuEngine::setTimeScale(double timeScale)
+{
+    mTimeScale.store(timeScale, std::memory_order_release);
+}
+
+double SimuEngine::getTimeScale() const
+{
+    return mTimeScale.load(std::memory_order_acquire);
 }
 
 void SimuEngine::startSimu()
@@ -87,16 +154,20 @@ bool SimuEngine::isRunning() const
 void SimuEngine::runLoop()
 {
     using Clock = std::chrono::steady_clock;
-    const auto stepDuration = std::chrono::duration<double>(mStepDt);
 
     while (mbRunning.load(std::memory_order_acquire))
     {
         const auto frameStart = Clock::now();
         stepOnce();
-        const auto elapsed = Clock::now() - frameStart;
-        if (elapsed < stepDuration)
+        const double scale = mTimeScale.load(std::memory_order_acquire);
+        if (scale > 0.0)
         {
-            std::this_thread::sleep_for(stepDuration - elapsed);
+            const auto stepDuration = std::chrono::duration<double>(mStepDt / scale);
+            const auto elapsed = Clock::now() - frameStart;
+            if (elapsed < stepDuration)
+            {
+                std::this_thread::sleep_for(stepDuration - elapsed);
+            }
         }
     }
 }
@@ -106,8 +177,9 @@ void SimuEngine::stepOnce()
     using Clock = std::chrono::steady_clock;
     const auto t0 = Clock::now();
 
-    // 1. 帧边界原子消费外部命令
+    // 1. 帧边界原子消费外部命令与 OpenSCENARIO 定时事件
     processPendingCommands();
+    processScenarioEvents(static_cast<float>(mStepDt));
 
     // 2. 重建 2D 空间哈希索引（供横向换道/碰撞/拾取使用）与按车道纵向排序序列（供不限距跟驰使用）
     const std::size_t count = mVehicles.getCount();
@@ -261,7 +333,36 @@ void SimuEngine::stepOnce()
                 perception.leadSpeed = mVehicles.speed[leadIdx];
             }
 
-            const DriverAction action = mpDriverModel->computeAction(perception);
+            DriverAction action = mpDriverModel->computeAction(perception);
+            const bool isEgo = (mVehicles.signalFlags[i] & 0x08) != 0;
+
+            // 若外部联合仿真桥接器下发了 Ego 加速度指令，优先由外部规控算法闭环接管 Ego
+            if (isEgo && mbHasExternalEgoAccel)
+            {
+                action.targetAccel = std::clamp(mExternalEgoAccel, -9.0f, 4.5f);
+            }
+            else
+            {
+                // 若该车辆正处于 OpenSCENARIO SpeedAction 强制变速阶段（如前车 AEB 急刹），按设定减速度收敛
+                const auto spIt = mhActiveSpeedTargets.find(mVehicles.vehiIds[i]);
+                if (spIt != mhActiveSpeedTargets.end())
+                {
+                    const float targetV = spIt->second.targetSpeed;
+                    const float diffV = targetV - mVehicles.speed[i];
+                    if (std::abs(diffV) <= 0.15f)
+                    {
+                        action.targetAccel = 0.0f;
+                    }
+                    else
+                    {
+                        const float desiredAcc = std::clamp(diffV / std::max(dt, 1e-3f),
+                                                            -spIt->second.decelRate,
+                                                            spIt->second.decelRate);
+                        action.targetAccel = std::min(action.targetAccel, desiredAcc);
+                    }
+                }
+            }
+
             const float nextSpeed = std::max(0.0f, mVehicles.speed[i] + action.targetAccel * dt);
             const float ds = 0.5f * (mVehicles.speed[i] + nextSpeed) * dt;
 
@@ -269,7 +370,6 @@ void SimuEngine::stepOnce()
             float nextLaneT = mVehicles.laneT[i];
 
             // 仅在车辆已回正车道中心、且非 Ego 自车被强制锁定、且受到前车阻挡时评估 MOBIL 换道
-            const bool isEgo = (mVehicles.signalFlags[i] & 0x08) != 0;
             if (mbLaneChangeEnabled && !isEgo && std::abs(nextLaneT) < 0.15f && perception.leadGap < 40.0f)
             {
                 float leftInc = -1e6f;
@@ -364,6 +464,7 @@ void SimuEngine::stepOnce()
 
     ++mStepIndex;
     mSimuTimeSec += mStepDt;
+    updateSafetyMetrics(dt);
 
     const double costMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
     publishSnapshot(costMs);
@@ -377,8 +478,12 @@ void SimuEngine::processPendingCommands()
         if (cmd.type == SimuCommandType::ClearAll)
         {
             mVehicles.clear();
+            mhActorToVehiId.clear();
+            mlScenarioEvents.clear();
+            mhActiveSpeedTargets.clear();
             mStepIndex = 0;
             mSimuTimeSec = 0.0;
+            resetSafetyMetrics();
         }
         else if (cmd.type == SimuCommandType::SpawnVehicle)
         {
@@ -463,6 +568,172 @@ void SimuEngine::processPendingCommands()
     }
 }
 
+void SimuEngine::processScenarioEvents(float /*dt*/)
+{
+    if (mlScenarioEvents.empty())
+    {
+        return;
+    }
+
+    for (auto& ev : mlScenarioEvents)
+    {
+        if (ev.triggered || mSimuTimeSec < ev.triggerTimeSec)
+        {
+            continue;
+        }
+        ev.triggered = true;
+
+        const auto idIt = mhActorToVehiId.find(ev.actorName);
+        if (idIt == mhActorToVehiId.end())
+        {
+            continue;
+        }
+        const std::uint64_t targetId = idIt->second;
+
+        // 查找该实体在 SoA 中的索引
+        std::size_t idx = mVehicles.getCount();
+        for (std::size_t i = 0; i < mVehicles.getCount(); ++i)
+        {
+            if (mVehicles.vehiIds[i] == targetId)
+            {
+                idx = i;
+                break;
+            }
+        }
+        if (idx >= mVehicles.getCount())
+        {
+            continue;
+        }
+
+        if (ev.actionType == ScenarioActionType::LaneChange)
+        {
+            const std::int32_t oldLane = mVehicles.laneIds[idx];
+            if (ev.targetLaneId != oldLane)
+            {
+                mVehicles.laneIds[idx] = ev.targetLaneId;
+                // 目标车道在左侧 (laneId 增大) 初始横向偏移 -3.5m；右侧则 +3.5m
+                mVehicles.laneT[idx] = (ev.targetLaneId > oldLane) ? -3.5f : 3.5f;
+            }
+        }
+        else if (ev.actionType == ScenarioActionType::SetSpeed)
+        {
+            const float curSpeed = mVehicles.speed[idx];
+            const float dur = std::max(ev.durationSec, 0.2f);
+            const float rate = std::clamp(std::abs(curSpeed - ev.targetSpeed) / dur, 2.0f, 9.0f);
+            mhActiveSpeedTargets[targetId] = ActiveSpeedTarget{ev.targetSpeed, rate};
+        }
+    }
+}
+
+void SimuEngine::updateSafetyMetrics(float dt)
+{
+    const std::size_t count = mVehicles.getCount();
+    std::size_t egoIdx = count;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        if ((mVehicles.signalFlags[i] & 0x08) != 0)
+        {
+            egoIdx = i;
+            break;
+        }
+    }
+
+    if (egoIdx >= count)
+    {
+        mSafetyMetrics.hasEgo = false;
+        return;
+    }
+
+    mSafetyMetrics.hasEgo = true;
+    const float egoX = mVehicles.posX[egoIdx];
+    const float egoY = mVehicles.posY[egoIdx];
+    const float egoS = mVehicles.laneS[egoIdx];
+    const float egoSpeed = mVehicles.speed[egoIdx];
+    const float egoAccel = mVehicles.accel[egoIdx];
+    const std::int32_t egoRoad = mVehicles.roadIds[egoIdx];
+    const std::int32_t egoLane = mVehicles.laneIds[egoIdx];
+    const float egoHalfL = 0.5f * mVehicles.length[egoIdx];
+    const float egoHalfW = 0.5f * mVehicles.width[egoIdx];
+
+    // 舒适度与急刹统计
+    if (egoAccel < 0.0f)
+    {
+        mSafetyMetrics.maxDecelMps2 = std::max(mSafetyMetrics.maxDecelMps2, -egoAccel);
+    }
+    if (mbHasPrevEgoAccel && dt > 1e-4f)
+    {
+        const float jerk = std::abs(egoAccel - mPrevEgoAccel) / dt;
+        mSafetyMetrics.maxJerkMps3 = std::max(mSafetyMetrics.maxJerkMps3, jerk);
+    }
+    mPrevEgoAccel = egoAccel;
+    mbHasPrevEgoAccel = true;
+
+    // 计算当前最近同车道前车净距、实时 TTC 与空间碰撞判定
+    float bestLeadGap = 999.0f;
+    float bestTtc = 99.9f;
+    bool hitThisFrame = false;
+
+    const float cosH = std::cos(mVehicles.headingRad[egoIdx]);
+    const float sinH = std::sin(mVehicles.headingRad[egoIdx]);
+
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        if (i == egoIdx)
+        {
+            continue;
+        }
+
+        // 局部车身坐标系下的精确矩形包络碰撞判定（消除斜向误报）
+        const float dx = mVehicles.posX[i] - egoX;
+        const float dy = mVehicles.posY[i] - egoY;
+        const float localLong = dx * cosH + dy * sinH;
+        const float localLat = -dx * sinH + dy * cosH;
+        const float sumHalfL = egoHalfL + 0.5f * mVehicles.length[i];
+        const float sumHalfW = egoHalfW + 0.5f * mVehicles.width[i];
+
+        if (std::abs(localLong) < sumHalfL * 0.96f && std::abs(localLat) < sumHalfW * 0.92f)
+        {
+            hitThisFrame = true;
+        }
+
+        // 同车道或横向侵入 Ego 车道的前方车辆均计入 TTC
+        const bool sameLane = (mVehicles.roadIds[i] == egoRoad && mVehicles.laneIds[i] == egoLane);
+        const bool intrudingFront = (localLong > 0.0f && std::abs(localLat) < sumHalfW + 0.35f);
+        if ((sameLane && mVehicles.laneS[i] > egoS) || intrudingFront)
+        {
+            const float gap = sameLane
+                                  ? std::max(0.0f, (mVehicles.laneS[i] - egoS) - sumHalfL)
+                                  : std::max(0.0f, localLong - sumHalfL);
+            if (gap < bestLeadGap)
+            {
+                bestLeadGap = gap;
+            }
+            const float closingSpeed = egoSpeed - mVehicles.speed[i];
+            if (closingSpeed > 0.1f)
+            {
+                const float ttc = std::clamp(gap / closingSpeed, 0.0f, 99.9f);
+                if (ttc < bestTtc)
+                {
+                    bestTtc = ttc;
+                }
+            }
+        }
+    }
+
+    mSafetyMetrics.currentLeadGapM = bestLeadGap;
+    mSafetyMetrics.minLeadGapM = std::min(mSafetyMetrics.minLeadGapM, bestLeadGap);
+    mSafetyMetrics.currentTtcSec = bestTtc;
+    mSafetyMetrics.minTtcSec = std::min(mSafetyMetrics.minTtcSec, bestTtc);
+    if (hitThisFrame)
+    {
+        if (!mSafetyMetrics.collisionDetected)
+        {
+            mSafetyMetrics.collisionDetected = true;
+        }
+        ++mSafetyMetrics.collisionCount;
+    }
+}
+
 void SimuEngine::publishSnapshot(double lastStepCostMs)
 {
     SimuSnapshot& dst = mSnapshotBuffer.getWriteBuffer();
@@ -471,13 +742,26 @@ void SimuEngine::publishSnapshot(double lastStepCostMs)
     dst.runInfo.vehiCountRunning = mVehicles.getCount();
     dst.runInfo.lastStepCostMs = lastStepCostMs;
     dst.runInfo.threadCount = 1;
+    dst.safety = mSafetyMetrics;
     dst.vehicles = mVehicles;
 
     // 若挂载了外部智驾桥接器，在发布前于写者线程独占态完成同步，严格维护三缓冲单写单读契约
     if (mpSimBridge != nullptr)
     {
         EgoVehicleState egoState{};
-        mpSimBridge->syncStep(dst, egoState);
+        if (mpSimBridge->syncStep(dst, egoState) && egoState.isValid && egoState.overrideAccel)
+        {
+            mbHasExternalEgoAccel = true;
+            mExternalEgoAccel = egoState.targetAccel;
+        }
+        else
+        {
+            mbHasExternalEgoAccel = false;
+        }
+    }
+    else
+    {
+        mbHasExternalEgoAccel = false;
     }
 
     mSnapshotBuffer.publish();

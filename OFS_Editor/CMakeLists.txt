@@ -11,3 +11,7 @@ target_link_libraries(OFS_Editor
         ofs::ext_imgui
         glfw
 )
+
+if(WIN32)
+    target_link_libraries(OFS_Editor PRIVATE comdlg32)
+endif()

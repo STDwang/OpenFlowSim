@@ -1,8 +1,12 @@
 add_library(OFS_Bridge STATIC
     OpenScenarioExporter.h
     OpenScenarioExporter.cpp
+    OpenScenarioLoader.h
+    OpenScenarioLoader.cpp
     EsminiBridge.h
     EsminiBridge.cpp
+    TcpSimBridge.h
+    TcpSimBridge.cpp
 )
 add_library(ofs::Bridge ALIAS OFS_Bridge)
 
@@ -17,3 +21,7 @@ target_link_libraries(OFS_Bridge
     PRIVATE
         ofs::ext_opendrive
 )
+
+if(WIN32)
+    target_link_libraries(OFS_Bridge PRIVATE ws2_32)
+endif()

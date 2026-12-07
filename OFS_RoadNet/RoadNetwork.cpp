@@ -227,4 +227,86 @@ RoadMeshData RoadNetwork::buildRenderMesh(double eps) const
     return out;
 }
 
+bool RoadNetwork::getNetworkBounds(float& outMinX, float& outMaxX, float& outMinY, float& outMaxY) const
+{
+    if (!mpMap || mpMap->id_to_road.empty())
+    {
+        outMinX = 0.0f;
+        outMaxX = 400.0f;
+        outMinY = -20.0f;
+        outMaxY = 20.0f;
+        return false;
+    }
+
+    float minX = 1e9f;
+    float maxX = -1e9f;
+    float minY = 1e9f;
+    float maxY = -1e9f;
+    bool found = false;
+
+    for (const auto& kv : mpMap->id_to_road)
+    {
+        const odr::Road& road = kv.second;
+        const int samples = std::max(4, static_cast<int>(road.length / 25.0) + 1);
+        for (int k = 0; k <= samples; ++k)
+        {
+            const double s = road.length * static_cast<double>(k) / static_cast<double>(samples);
+            const odr::Vec3D pt = road.get_xyz(s, 0.0, 0.0);
+            const float x = static_cast<float>(pt[0]);
+            const float y = static_cast<float>(pt[1]);
+            minX = std::min(minX, x);
+            maxX = std::max(maxX, x);
+            minY = std::min(minY, y);
+            maxY = std::max(maxY, y);
+            found = true;
+        }
+    }
+
+    if (!found)
+    {
+        return false;
+    }
+    outMinX = minX - 20.0f;
+    outMaxX = maxX + 20.0f;
+    outMinY = minY - 20.0f;
+    outMaxY = maxY + 20.0f;
+    return true;
+}
+
+std::vector<DrivingLaneSpan> RoadNetwork::listDrivingLanes() const
+{
+    std::vector<DrivingLaneSpan> result;
+    if (!mpMap)
+    {
+        return result;
+    }
+
+    for (const auto& kv : mhRoadById)
+    {
+        const std::int32_t roadId = kv.first;
+        const odr::Road* pRoad = kv.second;
+        if (pRoad == nullptr || pRoad->s_to_lanesection.empty() || pRoad->length < 18.0)
+        {
+            continue;
+        }
+        const odr::LaneSection& ls = pRoad->s_to_lanesection.begin()->second;
+        for (const auto& laneKv : ls.id_to_lane)
+        {
+            const std::int32_t laneId = laneKv.first;
+            // 优先只取正向行驶车道 (laneId < 0) 以匹配当前引擎 s 递增方向，避免对向车倒车
+            if (laneId < 0 && laneKv.second.type == "driving")
+            {
+                result.push_back(DrivingLaneSpan{roadId, laneId, static_cast<float>(pRoad->length)});
+            }
+        }
+    }
+
+    std::sort(result.begin(), result.end(), [](const DrivingLaneSpan& a, const DrivingLaneSpan& b)
+    {
+        if (a.roadId != b.roadId) return a.roadId < b.roadId;
+        return a.laneId > b.laneId;
+    });
+    return result;
+}
+
 } // namespace ofs
