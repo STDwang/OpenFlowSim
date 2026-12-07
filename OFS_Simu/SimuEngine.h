@@ -144,6 +144,7 @@ private:
     std::unordered_map<std::uint64_t, ActiveSpeedTarget> mhActiveSpeedTargets;
     // 实时安全评测状态
     SafetyMetrics mSafetyMetrics;
+    bool mbEgoWasColliding = false;
     float mPrevEgoAccel = 0.0f;
     bool mbHasPrevEgoAccel = false;
     // 外部联合仿真桥接回传的 Ego 加速度覆盖指令（用于下一帧闭环控制）

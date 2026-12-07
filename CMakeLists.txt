@@ -42,6 +42,9 @@ add_subdirectory(OFS_Simu)
 # L3: 自动驾驶仿真桥接 (OpenSCENARIO / esmini / CARLA)
 add_subdirectory(OFS_Bridge)
 
+# L3: 无头场景验证与运行产物
+add_subdirectory(OFS_Validation)
+
 # L4: 现代 OpenGL 4.5 渲染与 3D 编辑器 (按需开启，确保核心内核永远可无头编译)
 if(OFS_BUILD_EDITOR)
     include(cmake/Dependencies.cmake)

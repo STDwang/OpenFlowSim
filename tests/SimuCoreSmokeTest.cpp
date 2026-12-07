@@ -72,7 +72,24 @@ int main()
         std::cout << "[PASS] 跨网格远距静止前车防穿模回归测试通过 (minNetGap=" << minNetGap << " m)\n";
     }
 
-    // 1c. P0-2 回归测试：无锁三缓冲在读者长期持有旧引用时，写者连续发布 50 帧不得篡改读者槽位
+    // 1c. 碰撞事件按接触边沿计数，而不是把持续重叠的每帧重复计为新碰撞
+    {
+        SimuEngine engine(0.02);
+        engine.setLaneChangeEnabled(false);
+        engine.enqueueCommand(SimuCommand{SimuCommandType::SpawnVehicle, 1, -1, 10.0f, -3.5f, 0.0f, true, 0});
+        engine.enqueueCommand(SimuCommand{SimuCommandType::SpawnVehicle, 1, -1, 12.0f, -3.5f, 0.0f, false, 0});
+
+        for (int step = 0; step < 10; ++step)
+        {
+            engine.stepOnce();
+        }
+        const auto& collisionSnap = engine.getLatestSnapshot();
+        OFS_CHECK(collisionSnap.safety.collisionDetected, "重叠车辆应触发碰撞标记");
+        OFS_CHECK(collisionSnap.safety.collisionCount == 1, "持续碰撞只能计为一个碰撞事件");
+        std::cout << "[PASS] 持续接触碰撞事件计数测试通过\n";
+    }
+
+    // 1d. P0-2 回归测试：无锁三缓冲在读者长期持有旧引用时，写者连续发布 50 帧不得篡改读者槽位
     {
         TripleBuffer<SimuSnapshot> tb;
         {

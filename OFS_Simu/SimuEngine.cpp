@@ -41,6 +41,7 @@ bool SimuEngine::loadRoadNetwork(const std::string& xodrPath, std::string& outEr
 void SimuEngine::resetSafetyMetrics()
 {
     mSafetyMetrics = SafetyMetrics{};
+    mbEgoWasColliding = false;
     mPrevEgoAccel = 0.0f;
     mbHasPrevEgoAccel = false;
     mbHasExternalEgoAccel = false;
@@ -641,6 +642,7 @@ void SimuEngine::updateSafetyMetrics(float dt)
     if (egoIdx >= count)
     {
         mSafetyMetrics.hasEgo = false;
+        mbEgoWasColliding = false;
         return;
     }
 
@@ -730,8 +732,12 @@ void SimuEngine::updateSafetyMetrics(float dt)
         {
             mSafetyMetrics.collisionDetected = true;
         }
-        ++mSafetyMetrics.collisionCount;
+        if (!mbEgoWasColliding)
+        {
+            ++mSafetyMetrics.collisionCount;
+        }
     }
+    mbEgoWasColliding = hitThisFrame;
 }
 
 void SimuEngine::publishSnapshot(double lastStepCostMs)

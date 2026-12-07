@@ -2,11 +2,12 @@
 
 > 面向自动驾驶闭环测试的轻量级 3D 交互式交通流仿真与联合仿真桥接引擎（C++20 + OpenGL 4.5 Core + ASAM OpenX）。
 
-## 当前已实现能力（M0 + M1 + M2 + M3）
+## 当前已实现能力（M0 + M1 + M2 + M3 + Headless Validation）
 
 - **无头确定性内核（Headless Core）**：`OFS_Core` / `OFS_RoadNet` / `OFS_Simu` 零 GUI 依赖，可在 Windows/Linux 无头运行与 CI 回归测试；包含 SoA 车辆状态池、IDM 跟驰 + MOBIL 多车道自动换道、按车道纵向排序的不限距前车拓扑查询、Jacobi 双状态步进、2D `SpatialHashGrid` 空间索引、`CommandQueue`（含 Cut-in 加塞命令）与无锁三缓冲快照（`TripleBuffer`）。
 - **ASAM OpenDRIVE (`.xodr`) 路网层**：集成 Apache-2.0 开源库 `pageldev/libOpenDRIVE 0.5.0`，支持解析标准 `.xodr` 直线/圆弧/缓和曲线路网、Frenet `(roadId, laneId, s, t)` ↔ 3D `(x, y, z, headingRad)` 精确映射与 3D 路面/标线三角网格提取，内置 4 车道 S 弯样例路网 [assets/maps/curved_highway.xodr](assets/maps/curved_highway.xodr)。
 - **ASAM OpenSCENARIO (`.xosc`) 导出与联合仿真桥接（`OFS_Bridge`）**：基于 MIT 协议 `pugixml` 将当前帧 Ego 自车、周边背景车流与 Cut-in 加塞 Storyboard 导出为标准 `.xosc` 文件；实现 `EsminiBridge`（继承 `ISimBridge`），支持 `xosc://` 场景导出与 `jsonl://` 闭环帧同步流。
+- **无头场景回归运行器（`OFS_ScenarioRunner`）**：固定步长运行现有 OpenSCENARIO 支持子集，输出版本化 `run.json` 与逐步 Ego `ego_trace.csv`；安全结论仅在显式 criteria 下评估，区分 `PASS` / `FAIL` / `INCONCLUSIVE` / `UNASSESSED`。
 - **OpenGL 4.5 Core DSA 渲染与交互编辑器**：基于 `GLFW + GLAD (GL 4.5 Core) + GLM + Dear ImGui (Docking) + ImPlot`，支持动态 OpenDRIVE 弯道路面与标线渲染、单 Draw Call GPU Instancing 渲染立体车辆、4x MSAA 离屏 FBO、屏幕空间导数 `fwidth` 无限抗锯齿网格、解析柔和接触阴影、**GPU Color-ID (`GL_R32UI`) 鼠标拾取选中车辆**、选中车辆 `ImPlot` 实时车速波形、一键触发 Cut-in 加塞与一键导出 `.xosc`。
 - **物理 + 视觉自动化验收闭环**：内置 `--capture <dir>` 无交互确定性离屏抓帧模式，配合 `OFS_SmokeTests`（7 项全量回归 + 1k/5k/10k 车压测）、`scripts/measure_frame.py`（量化门禁，含 Alpha=255 断言）和 `scripts/ab_sheet.py`（盲测 A/B 对比）。
 
@@ -66,3 +67,24 @@ cmake --preset windows-headless-release
 cmake --build --preset build-headless-release
 ctest --test-dir build/headless-release -C Release --output-on-failure
 ```
+
+## 无头场景回归验证
+
+无头构建会生成独立的 `OFS_ScenarioRunner`，可在无 OpenGL 窗口环境下运行现有 OpenSCENARIO 场景，并导出版本化运行清单和逐步 Ego 轨迹：
+
+```powershell
+.\build\headless-release\bin\Release\OFS_ScenarioRunner.exe `
+  --scenario assets\scenarios\e6_cut_in.xosc `
+  --out build\runs\e6_cut_in `
+  --max-collisions 0 `
+  --min-ttc-sec 2.0
+```
+
+输出目录包含：
+
+- `run.json`：运行状态、场景和路网路径及 `fnv1a64` 内容指纹、仿真配置、安全指标、所用判定阈值和性能统计。`fnv1a64` 是用于识别输入变化的非加密指纹，不是防篡改证明。
+- `ego_trace.csv`：每个固定仿真步的 Ego 位姿、速度、加速度、前车净距、TTC 和碰撞状态；墙钟性能不写入轨迹，便于确定性逐行比较。`collision_count` 统计碰撞接触新发生的次数，不把持续接触的每个仿真帧重复计为新碰撞。
+
+不传入任何安全阈值时，运行结论为 `UNASSESSED`，表示仿真完成但没有作安全判定。`--max-collisions`、`--min-ttc-sec`、`--max-decel-mps2` 和 `--max-jerk-mps3` 可组合成显式 criteria；满足全部可评估条件为 `PASS`，违反条件为 `FAIL`，缺少 Ego 或必需指标不可用为 `INCONCLUSIVE`。配置条件后，`FAIL` 和 `INCONCLUSIVE` 会以非零退出码返回，供 CI 阻断。
+
+当前 runner 消费项目现有 OpenSCENARIO 加载器所支持的场景子集，不代表完整 ASAM OpenSCENARIO 语义覆盖。相对 OpenDRIVE 路网路径先按场景文件目录解析，再按当前工作目录解析。
