@@ -419,6 +419,23 @@ void drawViewportHudAndTrajectory(const ofs::SimuSnapshot& snap,
     drawList->PopClipRect();
 }
 
+void drawSafetyStatusBadge(const char* label, const ImVec4& backgroundColor)
+{
+    constexpr float kBadgeHeight = 30.0f;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, backgroundColor);
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.99f, 1.0f, 1.0f));
+    ImGui::BeginChild("##SafetyStatusBadge",
+                      ImVec2(0.0f, kBadgeHeight),
+                      ImGuiChildFlags_None,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    const ImVec2 textSize = ImGui::CalcTextSize(label);
+    ImGui::SetCursorPosX(std::max(0.0f, (ImGui::GetWindowWidth() - textSize.x) * 0.5f));
+    ImGui::SetCursorPosY((kBadgeHeight - textSize.y) * 0.5f);
+    ImGui::TextUnformatted(label);
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+}
+
 // 构建确定性平衡车流（自动适配 OpenDRIVE 弯道长度，在弯道核心段放置 Ego 与慢速瓶颈触发真实急刹波）
 void seedDeterministicTraffic(ofs::SimuEngine& engine, int vehicleCount = 400)
 {
@@ -716,6 +733,8 @@ int main(int argc, char** argv)
     bool bShowLabels = true;
     bool bOnlyBrakingFilter = false;
     bool bLaneChangeEnabled = true;
+    // 场景初始化会预推进帧；此标志只记录用户触发过运行或单步。
+    bool bHasSimulationRun = false;
     bool bShowScenarioPanel = true;
     bool bShowViewportPanel = true;
     bool bShowInspectorPanel = true;
@@ -730,6 +749,29 @@ int main(int argc, char** argv)
     char tcpEndpointBuf[64] = "127.0.0.1:5555";
     std::string bridgeStatusMsg;
     std::string loggedBridgeFault;
+
+    auto canStopAndReset = [&]()
+    {
+        return bHasSimulationRun || simuEngine.isRunning();
+    };
+
+    auto doStartSimulation = [&]()
+    {
+        if (!simuEngine.isBridgeFaulted())
+        {
+            simuEngine.startSimu();
+            bHasSimulationRun = true;
+        }
+    };
+
+    auto doSingleSimulationStep = [&]()
+    {
+        if (!simuEngine.isRunning() && !simuEngine.isBridgeFaulted())
+        {
+            simuEngine.stepOnce();
+            bHasSimulationRun = true;
+        }
+    };
 
     auto clearPlotHistory = [&]()
     {
@@ -757,6 +799,7 @@ int main(int argc, char** argv)
     auto doLoadDefaultTraffic = [&](int count)
     {
         simuEngine.stopSimu();
+        bHasSimulationRun = false;
         const std::string defXodr = resolveDefaultXodrPath(argv[0]);
         std::string err;
         if (!defXodr.empty() && simuEngine.loadRoadNetwork(defXodr, err))
@@ -805,6 +848,7 @@ int main(int argc, char** argv)
             }
         }
         simuEngine.loadScenario(scenario);
+        bHasSimulationRun = false;
         selectedVehicleId = 0;
         clearPlotHistory();
         activeSceneKind = ActiveSceneKind::XoscFile;
@@ -828,6 +872,7 @@ int main(int argc, char** argv)
             pushLog(0.0, exportStatusMsg);
             return;
         }
+        bHasSimulationRun = false;
         xodrPath = fullXodr;
         renderer.uploadRoadMesh(simuEngine.getRoadNetwork().buildRenderMesh(0.25));
         simuEngine.enqueueCommand(ofs::SimuCommand{ofs::SimuCommandType::ClearAll, 0, 0, 0.0f, 0.0f, 0.0f, false, 0});
@@ -960,7 +1005,7 @@ int main(int argc, char** argv)
         if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Space, false))
         {
             if (simuEngine.isRunning()) simuEngine.stopSimu();
-            else if (!simuEngine.isBridgeFaulted()) simuEngine.startSimu();
+            else doStartSimulation();
         }
         if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F2, false))
         {
@@ -976,7 +1021,7 @@ int main(int argc, char** argv)
         }
         if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F5, false))
         {
-            doStopAndReset();
+            if (canStopAndReset()) doStopAndReset();
         }
 
         // ── 1. 顶部主菜单栏（完整命令集与低频配置） ──
@@ -1029,19 +1074,25 @@ int main(int argc, char** argv)
                     if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kStartSimu), "Space",
                                          false, !simuEngine.isBridgeFaulted()))
                     {
-                        simuEngine.startSimu();
+                        doStartSimulation();
                     }
                     if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kStepOnce),
                                          nullptr, false, !simuEngine.isBridgeFaulted()))
                     {
-                        simuEngine.stepOnce();
+                        doSingleSimulationStep();
                     }
                 }
                 else
                 {
                     if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kPauseSimu), "Space")) simuEngine.stopSimu();
                 }
-                if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kStopSimu), "F5")) doStopAndReset();
+                if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kStopSimu),
+                                     "F5",
+                                     false,
+                                     canStopAndReset()))
+                {
+                    doStopAndReset();
+                }
                 ImGui::Separator();
                 if (ImGui::MenuItem(ofs::tr(uiLang, ofs::i18n::kTriggerCutIn)))
                 {
@@ -1134,7 +1185,7 @@ int main(int argc, char** argv)
             {
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.48f, 0.30f, 1.0f));
                 ImGui::BeginDisabled(simuEngine.isBridgeFaulted());
-                if (ImGui::Button(ofs::tr(uiLang, ofs::i18n::kToolbarPlay))) simuEngine.startSimu();
+                if (ImGui::Button(ofs::tr(uiLang, ofs::i18n::kToolbarPlay))) doStartSimulation();
                 ImGui::EndDisabled();
                 ImGui::PopStyleColor();
             }
@@ -1146,14 +1197,16 @@ int main(int argc, char** argv)
             }
             ImGui::SameLine();
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.50f, 0.18f, 0.18f, 1.0f));
+            ImGui::BeginDisabled(!canStopAndReset());
             if (ImGui::Button(ofs::tr(uiLang, ofs::i18n::kToolbarStop)))
             {
                 doStopAndReset();
             }
+            ImGui::EndDisabled();
             ImGui::PopStyleColor();
             ImGui::SameLine();
             ImGui::BeginDisabled(simuEngine.isRunning() || simuEngine.isBridgeFaulted());
-            if (ImGui::Button(ofs::tr(uiLang, ofs::i18n::kToolbarStep))) simuEngine.stepOnce();
+            if (ImGui::Button(ofs::tr(uiLang, ofs::i18n::kToolbarStep))) doSingleSimulationStep();
             ImGui::EndDisabled();
 
             ImGui::SameLine();
@@ -1514,30 +1567,75 @@ int main(int argc, char** argv)
             }
             else
             {
+                switch (sf.currentStatus)
+                {
+                case ofs::CurrentSafetyStatus::Collision:
+                    drawSafetyStatusBadge(ofs::tr(uiLang, ofs::i18n::kSafetyCollisionNow),
+                                          ImVec4(0.75f, 0.15f, 0.15f, 1.0f));
+                    break;
+                case ofs::CurrentSafetyStatus::Warning:
+                    drawSafetyStatusBadge(ofs::tr(uiLang, ofs::i18n::kSafetyTtcWarning),
+                                          ImVec4(0.72f, 0.48f, 0.10f, 1.0f));
+                    break;
+                case ofs::CurrentSafetyStatus::CloseGap:
+                    drawSafetyStatusBadge(ofs::tr(uiLang, ofs::i18n::kSafetyCloseGap),
+                                          ImVec4(0.58f, 0.40f, 0.13f, 1.0f));
+                    break;
+                case ofs::CurrentSafetyStatus::Pass:
+                    drawSafetyStatusBadge(ofs::tr(uiLang, ofs::i18n::kSafetyTtcPass),
+                                          ImVec4(0.14f, 0.52f, 0.32f, 1.0f));
+                    break;
+                case ofs::CurrentSafetyStatus::NoEgo:
+                    ImGui::TextDisabled("当前场景无 Ego 自车");
+                    break;
+                }
+
                 if (sf.collisionDetected)
                 {
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.15f, 0.15f, 1.0f));
-                    ImGui::Button("COLLISION - 发生碰撞", ImVec2(-1.0f, 30.0f));
-                    ImGui::PopStyleColor();
-                }
-                else if (sf.minTtcSec < 2.0f)
-                {
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.72f, 0.48f, 0.10f, 1.0f));
-                    ImGui::Button("WARNING - 高危近距", ImVec2(-1.0f, 30.0f));
-                    ImGui::PopStyleColor();
-                }
-                else
-                {
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.52f, 0.32f, 1.0f));
-                    ImGui::Button("PASS - 安全通过", ImVec2(-1.0f, 30.0f));
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.42f, 1.0f));
+                    ImGui::TextUnformatted(ofs::tr(uiLang, ofs::i18n::kRunCollision));
                     ImGui::PopStyleColor();
                 }
 
+                char currentTtcText[48];
+                if (sf.currentTtcSec < ofs::kSafetyTtcUnavailableSec)
+                {
+                    std::snprintf(currentTtcText, sizeof(currentTtcText), "%.2f s", sf.currentTtcSec);
+                }
+                else
+                {
+                    std::snprintf(currentTtcText,
+                                  sizeof(currentTtcText),
+                                  "%s",
+                                  ofs::tr(uiLang, ofs::i18n::kTtcUnavailable));
+                }
+
+                char historicalTtcText[96];
+                if (sf.minTtcSec < ofs::kSafetyTtcUnavailableSec)
+                {
+                    std::snprintf(historicalTtcText,
+                                  sizeof(historicalTtcText),
+                                  "%.2f s%s",
+                                  sf.minTtcSec,
+                                  sf.minTtcSec < ofs::kSafetyWarningTtcSec
+                                      ? ofs::tr(uiLang, ofs::i18n::kHistoricalTtcWarning)
+                                      : "");
+                }
+                else
+                {
+                    std::snprintf(historicalTtcText,
+                                  sizeof(historicalTtcText),
+                                  "%s",
+                                  ofs::tr(uiLang, ofs::i18n::kTtcUnavailable));
+                }
+
                 ImGui::Spacing();
-                ImGui::Text("实时 TTC     : %.2f s", sf.currentTtcSec);
-                ImGui::Text("历史最小 TTC : %.2f s", sf.minTtcSec);
+                ImGui::Text("实时 TTC     : %s", currentTtcText);
+                ImGui::Text("历史最小 TTC : %s", historicalTtcText);
                 ImGui::Text("当前前车净距 : %.1f m", sf.currentLeadGapM);
+                ImGui::Text("参考安全净距 : %.1f m", sf.currentRequiredGapM);
                 ImGui::Text("历史最小净距 : %.1f m", sf.minLeadGapM);
+                ImGui::Text("本次碰撞次数 : %u", sf.collisionCount);
                 ImGui::Text("最大减速度   : %.2f m/s2", sf.maxDecelMps2);
                 ImGui::Text("最大急动度   : %.1f m/s3", sf.maxJerkMps3);
 
@@ -1550,7 +1648,7 @@ int main(int argc, char** argv)
                     if (ofsReport.is_open())
                     {
                         const char* verdict = sf.collisionDetected ? "COLLISION"
-                                                                   : (sf.minTtcSec < 2.0f ? "WARNING" : "PASS");
+                                                                   : (sf.minTtcSec < ofs::kSafetyWarningTtcSec ? "WARNING" : "PASS");
                         ofsReport << "{\n"
                                   << "  \"scenario\": \"" << activeScenarioLabel << "\",\n"
                                   << "  \"simu_time_sec\": " << snap.runInfo.simuTimeSec << ",\n"
@@ -1558,10 +1656,50 @@ int main(int argc, char** argv)
                                   << "  \"vehicles\": " << snap.runInfo.vehiCountRunning << ",\n"
                                   << "  \"co_sim_enabled\": " << (tcpBridge.isConnected() ? "true" : "false") << ",\n"
                                   << "  \"verdict\": \"" << verdict << "\",\n"
+                                  << "  \"current_status\": \"" << ofs::toString(sf.currentStatus) << "\",\n"
                                   << "  \"collision_detected\": " << (sf.collisionDetected ? "true" : "false") << ",\n"
                                   << "  \"collision_count\": " << sf.collisionCount << ",\n"
-                                  << "  \"min_ttc_sec\": " << sf.minTtcSec << ",\n"
-                                  << "  \"min_lead_gap_m\": " << sf.minLeadGapM << ",\n"
+                                  << "  \"current_required_gap_m\": " << sf.currentRequiredGapM << ",\n"
+                                  << "  \"current_lead_gap_m\": ";
+                        if (sf.currentLeadGapM < ofs::kSafetyGapUnavailableM)
+                        {
+                            ofsReport << sf.currentLeadGapM;
+                        }
+                        else
+                        {
+                            ofsReport << "null";
+                        }
+                        ofsReport << ",\n"
+                                  << "  \"current_ttc_sec\": ";
+                        if (sf.currentTtcSec < ofs::kSafetyTtcUnavailableSec)
+                        {
+                            ofsReport << sf.currentTtcSec;
+                        }
+                        else
+                        {
+                            ofsReport << "null";
+                        }
+                        ofsReport << ",\n"
+                                  << "  \"min_ttc_sec\": ";
+                        if (sf.minTtcSec < ofs::kSafetyTtcUnavailableSec)
+                        {
+                            ofsReport << sf.minTtcSec;
+                        }
+                        else
+                        {
+                            ofsReport << "null";
+                        }
+                        ofsReport << ",\n"
+                                  << "  \"min_lead_gap_m\": ";
+                        if (sf.minLeadGapM < ofs::kSafetyGapUnavailableM)
+                        {
+                            ofsReport << sf.minLeadGapM;
+                        }
+                        else
+                        {
+                            ofsReport << "null";
+                        }
+                        ofsReport << ",\n"
                                   << "  \"max_decel_mps2\": " << sf.maxDecelMps2 << ",\n"
                                   << "  \"max_jerk_mps3\": " << sf.maxJerkMps3 << "\n"
                                   << "}\n";

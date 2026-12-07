@@ -14,8 +14,8 @@ namespace
 
 constexpr std::uint64_t kFnvOffsetBasis = 14695981039346656037ull;
 constexpr std::uint64_t kFnvPrime = 1099511628211ull;
-constexpr double kNoTtcSentinel = 99.9;
-constexpr double kNoLeadSentinel = 999.0;
+constexpr double kNoTtcSentinel = kSafetyTtcUnavailableSec;
+constexpr double kNoLeadSentinel = kSafetyGapUnavailableM;
 
 std::string escapeJson(const std::string& value)
 {
@@ -278,7 +278,8 @@ bool fingerprintFile(const std::filesystem::path& path,
 void writeTraceCsvHeader(std::ostream& out)
 {
     out << "step_index,sim_time_sec,ego_present,ego_id,road_id,lane_id,lane_s_m,lane_t_m,"
-           "x_m,y_m,z_m,heading_rad,speed_mps,accel_mps2,lead_gap_m,ttc_sec,collision_detected\n";
+           "x_m,y_m,z_m,heading_rad,speed_mps,accel_mps2,lead_gap_m,ttc_sec,collision_detected,"
+           "current_status,current_required_gap_m\n";
 }
 
 bool writeTraceCsvRow(std::ostream& out, const SimuSnapshot& snapshot)
@@ -332,7 +333,17 @@ bool writeTraceCsvRow(std::ostream& out, const SimuSnapshot& snapshot)
     {
         out << currentTtc;
     }
-    out << ',' << (snapshot.safety.collisionDetected ? "true" : "false") << '\n';
+    out << ',' << (snapshot.safety.collisionDetected ? "true" : "false")
+        << ',' << toString(snapshot.safety.currentStatus) << ',';
+    if (snapshot.safety.hasEgo && std::isfinite(snapshot.safety.currentRequiredGapM))
+    {
+        out << snapshot.safety.currentRequiredGapM;
+    }
+    else
+    {
+        out << "null";
+    }
+    out << '\n';
     return out.good();
 }
 
@@ -386,8 +397,21 @@ bool writeRunManifest(const std::filesystem::path& path,
         << "  },\n"
         << "  \"metrics\": {\n"
         << "    \"has_ego\": " << (summary.safety.hasEgo ? "true" : "false") << ",\n"
+        << "    \"current_status\": ";
+    writeJsonString(out, toString(summary.safety.currentStatus));
+    out << ",\n"
         << "    \"collision_detected\": " << (summary.safety.collisionDetected ? "true" : "false") << ",\n"
         << "    \"collision_count\": " << summary.safety.collisionCount << ",\n"
+        << "    \"current_required_gap_m\": ";
+    if (summary.safety.hasEgo)
+    {
+    writeJsonNumber(out, summary.safety.currentRequiredGapM);
+    }
+    else
+    {
+    out << "null";
+    }
+    out << ",\n"
         << "    \"current_ttc_sec\": ";
     if (summary.safety.hasEgo && std::isfinite(summary.safety.currentTtcSec) &&
         static_cast<double>(summary.safety.currentTtcSec) < kNoTtcSentinel)

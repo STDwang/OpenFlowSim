@@ -104,15 +104,50 @@ struct SimuRunInfo
 };
 
 // 智驾闭环实时安全评测指标（TTC / 碰撞 / 舒适度）
+constexpr float kSafetyTtcUnavailableSec = 99.9f;
+constexpr float kSafetyGapUnavailableM = 999.0f;
+constexpr float kSafetyWarningTtcSec = 2.0f;
+constexpr float kSafetyStandstillGapM = 3.0f;
+constexpr float kSafetyTimeHeadwaySec = 1.4f;
+
+enum class CurrentSafetyStatus : std::uint8_t
+{
+    NoEgo = 0,
+    Pass = 1,
+    CloseGap = 2,
+    Warning = 3,
+    Collision = 4
+};
+
+inline const char* toString(CurrentSafetyStatus status)
+{
+    switch (status)
+    {
+    case CurrentSafetyStatus::NoEgo:
+        return "NO_EGO";
+    case CurrentSafetyStatus::Pass:
+        return "PASS";
+    case CurrentSafetyStatus::CloseGap:
+        return "CLOSE_GAP";
+    case CurrentSafetyStatus::Warning:
+        return "WARNING";
+    case CurrentSafetyStatus::Collision:
+        return "COLLISION";
+    }
+    return "NO_EGO";
+}
+
 struct SafetyMetrics
 {
     bool hasEgo = false;
     bool collisionDetected = false;
     std::uint32_t collisionCount = 0;
-    float currentTtcSec = 99.9f;
-    float minTtcSec = 99.9f;
-    float currentLeadGapM = 999.0f;
-    float minLeadGapM = 999.0f;
+    CurrentSafetyStatus currentStatus = CurrentSafetyStatus::NoEgo;
+    float currentTtcSec = kSafetyTtcUnavailableSec;
+    float minTtcSec = kSafetyTtcUnavailableSec;
+    float currentLeadGapM = kSafetyGapUnavailableM;
+    float currentRequiredGapM = kSafetyStandstillGapM;
+    float minLeadGapM = kSafetyGapUnavailableM;
     float maxDecelMps2 = 0.0f;
     float maxJerkMps3 = 0.0f;
 };

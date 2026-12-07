@@ -7,6 +7,7 @@
 #include "OpenScenarioExporter.h"
 #include "OpenScenarioLoader.h"
 #include "SimuEngine.h"
+#include "VehicleGeometry.h"
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -62,6 +63,21 @@ private:
 int main()
 {
     using namespace ofs;
+
+    // OBB SAT must detect rotated overlap and reject axis-projection false positives.
+    {
+        const float diagonalHeading = std::acos(-1.0f) * 0.25f;
+        const OrientedBox2D ego{0.0f, 0.0f, 0.0f, 2.0f, 1.0f};
+        const OrientedBox2D rotatedOverlap{0.0f, 2.2f, diagonalHeading, 2.0f, 1.0f};
+        const OrientedBox2D rotatedSeparate{3.95f, 1.99f, diagonalHeading, 2.0f, 1.0f};
+
+        OFS_CHECK(orientedBoxesOverlap(ego, rotatedOverlap),
+                  "不同朝向且实际重叠的车辆应触发 OBB 碰撞");
+        OFS_CHECK(!orientedBoxesOverlap(ego, rotatedSeparate),
+                  "仅轴向投影重叠但 OBB 实际分离时不应误报碰撞");
+        OFS_CHECK(std::abs(projectedSpeed(10.0f, std::acos(-1.0f) * 0.5f, 1.0f, 0.0f)) < 1e-5f,
+                  "横向行驶车辆不应被当作具有相同大小的纵向速度");
+    }
 
     // 1. 验证两车同车道跟驰：后车高速逼近低速前车时应触发减速且不发生碰撞（关闭换道测纯跟驰）
     {
@@ -121,7 +137,43 @@ int main()
         const auto& collisionSnap = engine.getLatestSnapshot();
         OFS_CHECK(collisionSnap.safety.collisionDetected, "重叠车辆应触发碰撞标记");
         OFS_CHECK(collisionSnap.safety.collisionCount == 1, "持续碰撞只能计为一个碰撞事件");
+        OFS_CHECK(collisionSnap.safety.currentStatus == CurrentSafetyStatus::Collision,
+                  "当前帧发生碰撞时安全状态应为 COLLISION");
         std::cout << "[PASS] 持续接触碰撞事件计数测试通过\n";
+    }
+
+    // 静止近距时 TTC 因无闭合速度不可用，安全状态仍须由净距规则给出 CAUTION。
+    {
+        SimuEngine engine(0.02);
+        engine.setLaneChangeEnabled(false);
+        engine.enqueueCommand(SimuCommand{SimuCommandType::SpawnVehicle, 1, -1, 0.0f, -3.5f, 0.0f, true, 0});
+        engine.enqueueCommand(SimuCommand{SimuCommandType::SpawnVehicle, 1, -1, 6.5f, -3.5f, 0.0f, false, 0});
+        engine.stepOnce();
+
+        const SafetyMetrics& safety = engine.getLatestSnapshot().safety;
+        OFS_CHECK(safety.currentTtcSec == kSafetyTtcUnavailableSec,
+                  "无闭合速度时 TTC 应标记为不可用");
+        OFS_CHECK(safety.currentLeadGapM < safety.currentRequiredGapM,
+                  "静止近距场景应低于参考安全净距");
+        OFS_CHECK(safety.currentStatus == CurrentSafetyStatus::CloseGap,
+                  "静止近距不能因 TTC 不可用而显示 PASS");
+        OFS_CHECK(!safety.collisionDetected, "未发生几何重叠时不应误报碰撞");
+        std::cout << "[PASS] 静止近距安全状态回归测试通过\n";
+    }
+
+    // 高闭合速度场景应由 TTC 高危状态优先于普通净距提示。
+    {
+        SimuEngine engine(0.02);
+        engine.setLaneChangeEnabled(false);
+        engine.enqueueCommand(SimuCommand{SimuCommandType::SpawnVehicle, 1, -1, 0.0f, -3.5f, 20.0f, true, 0});
+        engine.enqueueCommand(SimuCommand{SimuCommandType::SpawnVehicle, 1, -1, 35.0f, -3.5f, 0.0f, false, 0});
+        engine.stepOnce();
+
+        const SafetyMetrics& safety = engine.getLatestSnapshot().safety;
+        OFS_CHECK(safety.currentTtcSec < kSafetyWarningTtcSec,
+                  "高速逼近时应得到小于警戒阈值的 TTC");
+        OFS_CHECK(safety.currentStatus == CurrentSafetyStatus::Warning,
+                  "TTC 高危状态应优先于普通净距提示");
     }
 
     // 1d. P0-2 回归测试：无锁三缓冲在读者长期持有旧引用时，写者连续发布 50 帧不得篡改读者槽位

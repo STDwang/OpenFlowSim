@@ -26,6 +26,8 @@ int main()
     metrics.hasEgo = true;
     metrics.collisionCount = 0;
     metrics.minTtcSec = 2.5f;
+    metrics.currentStatus = CurrentSafetyStatus::CloseGap;
+    metrics.currentRequiredGapM = 5.0f;
     metrics.maxDecelMps2 = 4.0f;
     metrics.maxJerkMps3 = 7.0f;
 
@@ -79,6 +81,8 @@ int main()
     snapshot.runInfo.stepIndex = 1;
     snapshot.runInfo.simuTimeSec = 0.02;
     snapshot.safety.hasEgo = true;
+    snapshot.safety.currentStatus = CurrentSafetyStatus::CloseGap;
+    snapshot.safety.currentRequiredGapM = 5.0f;
     snapshot.safety.currentLeadGapM = 12.0f;
     snapshot.safety.currentTtcSec = 3.0f;
     snapshot.vehicles.vehiIds.push_back(1);
@@ -96,6 +100,9 @@ int main()
     OFS_TEST_CHECK(writeTraceCsvRow(trace, snapshot), "Ego CSV 轨迹行写入失败");
     OFS_TEST_CHECK(trace.str().find("1,0.02,true,1,0,-1") != std::string::npos,
                    "Ego CSV 轨迹未包含预期字段");
+    OFS_TEST_CHECK(trace.str().find("current_status,current_required_gap_m") != std::string::npos &&
+                       trace.str().find(",CLOSE_GAP,5") != std::string::npos,
+                   "CSV 轨迹未记录当前安全状态与参考净距");
 
     std::ostringstream noEgoTrace;
     writeTraceCsvHeader(noEgoTrace);
@@ -113,7 +120,9 @@ int main()
     {
         ++fieldCount;
     }
-    OFS_TEST_CHECK(fieldCount == 17, "无 Ego 轨迹行列数与 CSV 表头不一致");
+    OFS_TEST_CHECK(fieldCount == 19, "无 Ego 轨迹行列数与 CSV 表头不一致");
+    OFS_TEST_CHECK(noEgoCsv.find(",NO_EGO,null\n") != std::string::npos,
+                   "无 Ego 轨迹应记录 NO_EGO 且不输出参考净距");
 
     RunSummary summary{};
     summary.applicationVersion = "test";
@@ -136,6 +145,21 @@ int main()
     const std::string manifestText((std::istreambuf_iterator<char>(manifest)), std::istreambuf_iterator<char>());
     OFS_TEST_CHECK(manifestText.find("scenario \\\"quoted\\\"\\nname") != std::string::npos,
                    "JSON 字符串转义失败");
+    OFS_TEST_CHECK(manifestText.find("\"current_status\": \"CLOSE_GAP\"") != std::string::npos,
+                   "运行清单缺少当前安全状态");
+    OFS_TEST_CHECK(manifestText.find("\"current_required_gap_m\": 5") != std::string::npos,
+                   "运行清单缺少参考安全净距");
+
+    RunSummary noEgoSummary = summary;
+    noEgoSummary.safety = SafetyMetrics{};
+    const auto noEgoManifestPath = tempDir / "no_ego_manifest.json";
+    OFS_TEST_CHECK(writeRunManifest(noEgoManifestPath, noEgoSummary, error),
+                   "无 Ego 运行清单写入失败");
+    std::ifstream noEgoManifest(noEgoManifestPath);
+    const std::string noEgoManifestText((std::istreambuf_iterator<char>(noEgoManifest)),
+                                        std::istreambuf_iterator<char>());
+    OFS_TEST_CHECK(noEgoManifestText.find("\"current_required_gap_m\": null") != std::string::npos,
+                   "无 Ego 时参考安全净距应标记为不可用");
 
     std::filesystem::remove_all(tempDir, ec);
     std::cout << "[PASS] 运行产物与安全判定测试通过\n";

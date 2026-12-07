@@ -1,6 +1,7 @@
 add_library(OFS_Simu STATIC
     IdmDriverModel.h
     IdmDriverModel.cpp
+    VehicleGeometry.h
     SimuEngine.h
     SimuEngine.cpp
 )

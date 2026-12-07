@@ -1,4 +1,5 @@
 #include "SimuEngine.h"
+#include "VehicleGeometry.h"
 #include "IdmDriverModel.h"
 #include <algorithm>
 #include <chrono>
@@ -678,6 +679,10 @@ void SimuEngine::updateSafetyMetrics(float dt)
     if (egoIdx >= count)
     {
         mSafetyMetrics.hasEgo = false;
+        mSafetyMetrics.currentStatus = CurrentSafetyStatus::NoEgo;
+        mSafetyMetrics.currentTtcSec = kSafetyTtcUnavailableSec;
+        mSafetyMetrics.currentLeadGapM = kSafetyGapUnavailableM;
+        mSafetyMetrics.currentRequiredGapM = kSafetyStandstillGapM;
         mbEgoWasColliding = false;
         return;
     }
@@ -692,6 +697,8 @@ void SimuEngine::updateSafetyMetrics(float dt)
     const std::int32_t egoLane = mVehicles.laneIds[egoIdx];
     const float egoHalfL = 0.5f * mVehicles.length[egoIdx];
     const float egoHalfW = 0.5f * mVehicles.width[egoIdx];
+    mSafetyMetrics.currentRequiredGapM =
+        kSafetyStandstillGapM + std::max(0.0f, egoSpeed) * kSafetyTimeHeadwaySec;
 
     // 舒适度与急刹统计
     if (egoAccel < 0.0f)
@@ -713,6 +720,7 @@ void SimuEngine::updateSafetyMetrics(float dt)
 
     const float cosH = std::cos(mVehicles.headingRad[egoIdx]);
     const float sinH = std::sin(mVehicles.headingRad[egoIdx]);
+    const OrientedBox2D egoBox{egoX, egoY, mVehicles.headingRad[egoIdx], egoHalfL, egoHalfW};
 
     for (std::size_t i = 0; i < count; ++i)
     {
@@ -721,18 +729,29 @@ void SimuEngine::updateSafetyMetrics(float dt)
             continue;
         }
 
-        // 局部车身坐标系下的精确矩形包络碰撞判定（消除斜向误报）
+        const OrientedBox2D otherBox{
+            mVehicles.posX[i],
+            mVehicles.posY[i],
+            mVehicles.headingRad[i],
+            0.5f * mVehicles.length[i],
+            0.5f * mVehicles.width[i]};
+        const float otherCosH = std::cos(otherBox.headingRad);
+        const float otherSinH = std::sin(otherBox.headingRad);
+
+        // SAT tests both vehicles' local axes, so arbitrary yaw angles are handled correctly.
+        if (orientedBoxesOverlap(egoBox, otherBox, cosH, sinH, otherCosH, otherSinH))
+        {
+            hitThisFrame = true;
+        }
+
         const float dx = mVehicles.posX[i] - egoX;
         const float dy = mVehicles.posY[i] - egoY;
         const float localLong = dx * cosH + dy * sinH;
         const float localLat = -dx * sinH + dy * cosH;
-        const float sumHalfL = egoHalfL + 0.5f * mVehicles.length[i];
-        const float sumHalfW = egoHalfW + 0.5f * mVehicles.width[i];
-
-        if (std::abs(localLong) < sumHalfL * 0.96f && std::abs(localLat) < sumHalfW * 0.92f)
-        {
-            hitThisFrame = true;
-        }
+        const float sumHalfL =
+            egoHalfL + projectedHalfExtent(otherBox, cosH, sinH, otherCosH, otherSinH);
+        const float sumHalfW =
+            egoHalfW + projectedHalfExtent(otherBox, -sinH, cosH, otherCosH, otherSinH);
 
         // 同车道或横向侵入 Ego 车道的前方车辆均计入 TTC
         const bool sameLane = (mVehicles.roadIds[i] == egoRoad && mVehicles.laneIds[i] == egoLane);
@@ -746,7 +765,9 @@ void SimuEngine::updateSafetyMetrics(float dt)
             {
                 bestLeadGap = gap;
             }
-            const float closingSpeed = egoSpeed - mVehicles.speed[i];
+            const float otherLongitudinalSpeed =
+                projectedSpeed(mVehicles.speed[i], otherCosH, otherSinH, cosH, sinH);
+            const float closingSpeed = egoSpeed - otherLongitudinalSpeed;
             if (closingSpeed > 0.1f)
             {
                 const float ttc = std::clamp(gap / closingSpeed, 0.0f, 99.9f);
@@ -762,6 +783,23 @@ void SimuEngine::updateSafetyMetrics(float dt)
     mSafetyMetrics.minLeadGapM = std::min(mSafetyMetrics.minLeadGapM, bestLeadGap);
     mSafetyMetrics.currentTtcSec = bestTtc;
     mSafetyMetrics.minTtcSec = std::min(mSafetyMetrics.minTtcSec, bestTtc);
+    if (hitThisFrame)
+    {
+        mSafetyMetrics.currentStatus = CurrentSafetyStatus::Collision;
+    }
+    else if (bestTtc < kSafetyWarningTtcSec)
+    {
+        mSafetyMetrics.currentStatus = CurrentSafetyStatus::Warning;
+    }
+    else if (bestLeadGap <= mSafetyMetrics.currentRequiredGapM)
+    {
+        mSafetyMetrics.currentStatus = CurrentSafetyStatus::CloseGap;
+    }
+    else
+    {
+        mSafetyMetrics.currentStatus = CurrentSafetyStatus::Pass;
+    }
+
     if (hitThisFrame)
     {
         if (!mSafetyMetrics.collisionDetected)
