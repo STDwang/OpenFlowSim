@@ -2,12 +2,12 @@
 
 > 面向自动驾驶闭环测试的轻量级 3D 交互式交通流仿真与联合仿真桥接引擎（C++20 + OpenGL 4.5 Core + ASAM OpenX）。
 
-## 当前已实现能力（M0 + M1 + M2 + M3 + Headless Validation）
+## 当前已实现能力（M0 + M1 + M2 + M3 + Headless Validation + Batch Experiments）
 
 - **无头确定性内核（Headless Core）**：`OFS_Core` / `OFS_RoadNet` / `OFS_Simu` 零 GUI 依赖，可在 Windows/Linux 无头运行与 CI 回归测试；包含 SoA 车辆状态池、IDM 跟驰 + MOBIL 多车道自动换道、按车道纵向排序的不限距前车拓扑查询、Jacobi 双状态步进、2D `SpatialHashGrid` 空间索引、`CommandQueue`（含 Cut-in 加塞命令）与无锁三缓冲快照（`TripleBuffer`）。
 - **ASAM OpenDRIVE (`.xodr`) 路网层**：集成 Apache-2.0 开源库 `pageldev/libOpenDRIVE 0.5.0`，支持解析标准 `.xodr` 直线/圆弧/缓和曲线路网、Frenet `(roadId, laneId, s, t)` ↔ 3D `(x, y, z, headingRad)` 精确映射与 3D 路面/标线三角网格提取，内置 4 车道 S 弯样例路网 [assets/maps/curved_highway.xodr](assets/maps/curved_highway.xodr)。
 - **ASAM OpenSCENARIO (`.xosc`) 与联合仿真桥接（`OFS_Bridge`）**：基于 MIT 协议 `pugixml` 导出标准 `.xosc`；`EsminiBridge` 支持 `xosc://` 场景导出与 `jsonl://` 状态流，`TcpSimBridge` 提供有界 TCP JSON-Lines 闭环，并在超时、断连或协议错误时锁存故障、暂停仿真，禁止静默切回 IDM。
-- **无头场景回归运行器（`OFS_ScenarioRunner`）**：固定步长运行现有 OpenSCENARIO 支持子集，输出版本化 `run.json` 与逐步 Ego `ego_trace.csv`；安全结论仅在显式 criteria 下评估，区分 `PASS` / `FAIL` / `INCONCLUSIVE` / `UNASSESSED`。
+- **无头场景回归与批量实验管理**：`OFS_ScenarioRunner` 固定步长运行现有 OpenSCENARIO 支持子集，批次编排器按版本化 JSON 清单串行执行多组配置，输出逐次运行产物和 CSV/JSON 汇总；安全结论仅在显式 criteria 下评估，区分 `PASS` / `FAIL` / `INCONCLUSIVE` / `UNASSESSED`。
 - **OpenGL 4.5 Core DSA 渲染与交互编辑器**：基于 `GLFW + GLAD (GL 4.5 Core) + GLM + Dear ImGui (Docking) + ImPlot`，支持动态 OpenDRIVE 弯道路面与标线渲染、单 Draw Call GPU Instancing 渲染立体车辆、4x MSAA 离屏 FBO、屏幕空间导数 `fwidth` 无限抗锯齿网格、解析柔和接触阴影、**GPU Color-ID (`GL_R32UI`) 鼠标拾取选中车辆**、选中车辆 `ImPlot` 实时车速波形、一键触发 Cut-in 加塞与一键导出 `.xosc`；默认 3D 视口占 DockSpace 宽度 72%，场景、检查器与遥测改为侧栏标签页，窄栏遥测图表自动改为纵向排布并简化刻度。
 - **物理 + 视觉自动化验收闭环**：内置 `--capture <dir>` 无交互确定性离屏抓帧模式，配合 `OFS_SmokeTests`（7 项全量回归 + 1k/5k/10k 车压测）、`scripts/measure_frame.py`（量化门禁，含 Alpha=255 断言）和 `scripts/ab_sheet.py`（盲测 A/B 对比）。
 
@@ -88,6 +88,44 @@ ctest --test-dir build/headless-release -C Release --output-on-failure
 不传入任何安全阈值时，运行结论为 `UNASSESSED`，表示仿真完成但没有作安全判定。`--max-collisions`、`--min-ttc-sec`、`--max-decel-mps2` 和 `--max-jerk-mps3` 可组合成显式 criteria；满足全部可评估条件为 `PASS`，违反条件为 `FAIL`，缺少 Ego 或必需指标不可用为 `INCONCLUSIVE`。配置条件后，`FAIL` 和 `INCONCLUSIVE` 会以非零退出码返回，供 CI 阻断。
 
 当前 runner 消费项目现有 OpenSCENARIO 加载器所支持的场景子集，不代表完整 ASAM OpenSCENARIO 语义覆盖。相对 OpenDRIVE 路网路径先按场景文件目录解析，再按当前工作目录解析。
+
+## 批量实验管理
+
+批次编排器复用 `OFS_ScenarioRunner` 的单次运行与安全判定逻辑，不另造一套仿真语义。将以下内容保存为 `experiments\e6-step-size-sweep.json`；场景相对路径按清单文件所在目录解析：
+
+```json
+{
+  "schema_version": 1,
+  "name": "e6-step-size-sweep",
+  "runs": [
+    {
+      "id": "dt-020ms",
+      "scenario": "..\\assets\\scenarios\\e6_cut_in.xosc",
+      "step_dt_sec": 0.02,
+      "max_collisions": 0,
+      "min_ttc_sec": 0
+    },
+    {
+      "id": "dt-010ms",
+      "scenario": "..\\assets\\scenarios\\e6_cut_in.xosc",
+      "step_dt_sec": 0.01,
+      "max_collisions": 0,
+      "min_ttc_sec": 0
+    }
+  ]
+}
+```
+
+运行批次（输出目录必须不存在或为空，避免覆盖已有实验）：
+
+```powershell
+python scripts\run_experiment_batch.py `
+  --runner build\headless-release\bin\Release\OFS_ScenarioRunner.exe `
+  --manifest experiments\e6-step-size-sweep.json `
+  --out exports\experiments\e6-step-size-sweep
+```
+
+批次按清单顺序串行运行；单次失败不会跳过后续实验。每个 run 子目录保留原始 `run.json`、`ego_trace.csv` 和运行器日志；顶层 `experiment_manifest.json` 保存原始清单，`experiment_summary.json` 记录清单 SHA-256、逐次配置和总体结论，`experiment_summary.csv` 便于表格分析。总体仅在所有 run 均 `PASS` 时为 `PASS`；任一失败、不可判定或未评估都会如实反映。退出码为 `0`（全部通过或未评估）、`2`（批次输入无效）、`3`（运行器/产物错误）、`4`（安全条件失败）或 `5`（安全结论不可判定）。`exports/` 已在 `.gitignore` 中忽略。
 
 ## 实时 TCP 联合仿真
 

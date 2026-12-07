@@ -50,4 +50,19 @@ if(Python3_Interpreter_FOUND)
             TIMEOUT 60
             WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
     )
+    add_test(
+        NAME ExperimentBatchIntegration
+        COMMAND
+            "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/validate_experiment_batch.py"
+            --batch-script "${PROJECT_SOURCE_DIR}/scripts/run_experiment_batch.py"
+            --runner "$<TARGET_FILE:OFS_ScenarioRunner>"
+            --scenario "${PROJECT_SOURCE_DIR}/assets/scenarios/e6_cut_in.xosc"
+    )
+    set_tests_properties(
+        ExperimentBatchIntegration
+        PROPERTIES
+            TIMEOUT 60
+            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    )
 endif()
